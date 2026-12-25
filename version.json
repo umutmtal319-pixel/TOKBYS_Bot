@@ -1,5 +1,6 @@
 {
-  "version": "1.3.5",
-  "url": "https://github.com/umutmtal319-pixel/TOKBYS_Bot/releases/download/v1.3.5/TOKBYS_Bot.zip",
-  "notlar": "TOKBYS Bot v1.3.5 - Otomatik sablon kaydi sonrasi olusturulan ornek sablon korunup kaydedilen fisin otomatik silinmesi"
+  "version": "1.3.6",
+  "url": "https://github.com/umutmtal319-pixel/TOKBYS_Bot/releases/download/v1.3.6/TOKBYS_Bot.zip",
+  "notlar": "TOKBYS Bot v1.3.6 - Otomatik tarih komutu (TARIH;), isim/kod cift dogrulama kilidi, 15 denetim iyilestirmesi, SHA-256 guncelleme dogrulama ve yuksek komisyon uyarisinin sadece tekil elle giriste cikmasi",
+  "sha256": "dc7250892b226e7097d20f69e44df13528f7449c659056e91c2f114eb4108f18"
 }
