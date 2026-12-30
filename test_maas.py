@@ -276,6 +276,25 @@ SGK Sicil No TC Kimlik No İşe Giriş T. İşten Çıkış T. Küm.Gelir V.Mat.
                     pen.update()
                     self.assertEqual(btn_bas.cget("state"), "normal")
 
+                    # Gerçek "TOKBYS'e Bas" tıklaması -> onay sorulmalı ve isci.gonder('maas', ...) çağrılmalı
+                    sorulan_basliklar = []
+                    def _onayla(_parent, baslik, _mesaj, **_kwargs):
+                        sorulan_basliklar.append(baslik)
+                        return True
+
+                    with patch.object(app.OzelMesajKutusu, "soru", side_effect=_onayla), \
+                         patch.object(u.isci, "gonder") as gonder_mock:
+                        btn_bas.invoke()
+                        pen.update()
+
+                    self.assertIn("Maaş Bordrosu Fişi", sorulan_basliklar)
+                    gonder_mock.assert_called_once()
+                    args = gonder_mock.call_args[0]
+                    self.assertEqual(args[0], "maas")
+                    self.assertEqual(len(args[1]), 69)
+                    self.assertEqual(args[2], "KASIM MAAŞ")
+                    u.mesgul = False
+
                     # Dengesiz bordro -> kilitli
                     dengesiz = mp.MaasBordroSonucu(
                         dosya_adi="Bozuk.pdf", yil="2026", ay="KASIM", fis_aciklama="KASIM MAAŞ",
