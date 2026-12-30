@@ -52,6 +52,17 @@ if errorlevel 1 (
     )
 )
 
+"%PYTHON_CMD%" -c "import pypdf, pdfplumber" >nul 2>&1
+if errorlevel 1 (
+    echo [BILGI] pypdf/pdfplumber bulunamadi, kuruluyor...
+    "%PYTHON_CMD%" -m pip install --upgrade pypdf pdfplumber
+    if errorlevel 1 (
+        echo [HATA] pypdf/pdfplumber kurulumu basarisiz oldu.
+        if "%NO_PAUSE%"=="" if "%1" neq "--nopause" pause
+        exit /b 1
+    )
+)
+
 echo [1/3] Eski gecici derleme dosyalari temizleniyor...
 if exist "build" rmdir /s /q "build"
 if exist "dist\TOKBYS_Bot" rmdir /s /q "dist\TOKBYS_Bot"
@@ -70,6 +81,10 @@ echo [2/3] TOKBYS_Bot paketleniyor...
     --collect-all customtkinter ^
     --collect-all certifi ^
     --collect-all playwright ^
+    --collect-all pdfplumber ^
+    --collect-all pdfminer ^
+    --hidden-import pypdf ^
+    --hidden-import maas_parser ^
     --hidden-import openpyxl ^
     --hidden-import updater ^
     --hidden-import ayarlar ^
