@@ -1,6 +1,6 @@
 {
-  "version": "1.3.6",
-  "url": "https://github.com/umutmtal319-pixel/TOKBYS_Bot/releases/download/v1.3.6/TOKBYS_Bot.zip",
-  "notlar": "TOKBYS Bot v1.3.6 - Otomatik tarih komutu (TARIH;), isim/kod cift dogrulama kilidi, 15 denetim iyilestirmesi, SHA-256 guncelleme dogrulama ve yuksek komisyon uyarisinin sadece tekil elle giriste cikmasi",
-  "sha256": "dc7250892b226e7097d20f69e44df13528f7449c659056e91c2f114eb4108f18"
+  "version": "1.3.7",
+  "url": "https://github.com/umutmtal319-pixel/TOKBYS_Bot/releases/download/v1.3.7/TOKBYS_Bot.zip",
+  "notlar": "TOKBYS Bot v1.3.7 - Maas Bordrosu (PDF) modulu: pdfplumber/pypdf okuma, duzenlenebilir maas_personel.json, Personel (Tip 1) detay cozucu, Denge Kilidi ve Hazine Indirimi sonda siralama",
+  "sha256": "8892ee1c9e26d6ae709bc6ec8a75e77ba966451142c2ecbafbc6e693546f085d"
 }
