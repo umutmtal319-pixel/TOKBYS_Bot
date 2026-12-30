@@ -1,6 +1,6 @@
 {
-  "version": "1.3.7",
-  "url": "https://github.com/umutmtal319-pixel/TOKBYS_Bot/releases/download/v1.3.7/TOKBYS_Bot.zip",
-  "notlar": "TOKBYS Bot v1.3.7 - Maas Bordrosu (PDF) modulu: pdfplumber/pypdf okuma, duzenlenebilir maas_personel.json, Personel (Tip 1) detay cozucu, Denge Kilidi ve Hazine Indirimi sonda siralama",
-  "sha256": "8892ee1c9e26d6ae709bc6ec8a75e77ba966451142c2ecbafbc6e693546f085d"
+  "version": "1.3.8",
+  "url": "https://github.com/umutmtal319-pixel/TOKBYS_Bot/releases/download/v1.3.8/TOKBYS_Bot.zip",
+  "notlar": "TOKBYS Bot v1.3.8 - Maas Bordrosu TOKBYS'e Bas butonunun tepki vermeme hatasi giderildi, otomatik baglanti ve pencere onu hata gosterimi eklendi",
+  "sha256": "44a9df96c8c54946250fd70add5d6eec5db5735b6712c538b559846cb666b442"
 }
