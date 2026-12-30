@@ -5253,8 +5253,6 @@ class Uygulama(ctk.CTk):
             if self.mesgul:
                 OzelMesajKutusu.uyari(pen, "İşlem Devam Ediyor", "Önce çalışan işlemi durdurun.")
                 return
-            if not self._fis_hazir_mi(parent=pen):
-                return
             t_str = fis_tarihi_var.get().strip()
             tarih_guncelle = False
             if t_str:
@@ -5297,10 +5295,8 @@ class Uygulama(ctk.CTk):
                     vals = list(tree.item(str(s.sira), "values"))
                     vals[6] = "Sırada"
                     tree.item(str(s.sira), values=vals, tags=())
-            self.mesgul = True
-            self._butonlari_guncelle()
+            self._komut("maas", list(bordro.satirlar), acik, oto, t_str, tarih_guncelle)
             self._maas_buton_guncelle()
-            self.isci.gonder("maas", list(bordro.satirlar), acik, oto, t_str, tarih_guncelle)
 
         btn_bas = _dugme(alt_ic, "TOKBYS'e Bas", _baslat, "baslat", width=165, height=36)
         btn_bas.pack(side="right")
@@ -5637,7 +5633,17 @@ class Uygulama(ctk.CTk):
                         self._th_kalanlari_isaretle("hata")
                     elif olay[1] == "maas" and self._maas_sonuc_cb is not None:
                         self._maas_sonuc_cb(None)
-                    self.after(20, lambda o=olay: self._hata_bildir("İşlem Başarısız", o[2], baglam=str(o[1])))
+                    parent_hata = (
+                        self._maas_pen
+                        if (olay[1] == "maas" and self._maas_pen is not None and self._maas_pen.winfo_exists())
+                        else self
+                    )
+                    self.after(
+                        20,
+                        lambda o=olay, ph=parent_hata: self._hata_bildir(
+                            "İşlem Başarısız", o[2], baglam=str(o[1]), parent=ph
+                        ),
+                    )
                 elif tur == "guncelleme_mevcut":
                     self.after(20, lambda b=olay[1]: self._guncelleme_sor_ve_baslat(b))
                 elif tur == "guncelleme_ilerleme":
