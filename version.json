@@ -1,6 +1,6 @@
 {
-  "version": "1.3.9",
-  "url": "https://github.com/umutmtal319-pixel/TOKBYS_Bot/releases/download/v1.3.9/TOKBYS_Bot.zip",
-  "notlar": "TOKBYS Bot v1.3.9 - Maas Bordrosu fis satirlarindan Hazine Indirimi kaldirildi (61 satir, dengeli)",
-  "sha256": "88669191648ef7e9bb7e375abf37377188c6923474cb66fdcdb5e4e6710ff184"
+  "version": "1.4.0",
+  "url": "https://github.com/umutmtal319-pixel/TOKBYS_Bot/releases/download/v1.4.0/TOKBYS_Bot.zip",
+  "notlar": "TOKBYS Bot v1.4.0 - 4 kartli acilis ekrani, 1-2-3 adimli sol menu, Tahsilat/KOM/Takip/Maas aciklayici rozet ve tooltip'ler, tek dinamik Baslat butonu, Tarayiciyi Ac/Baglan ve cift pencere acilma hatasi duzeltmesi",
+  "sha256": "445c84108c27b2777bd3b93bcf04baca604f5395d7bb5908d10bf31fdc57caf0"
 }
