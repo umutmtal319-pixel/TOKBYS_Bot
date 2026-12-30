@@ -107,6 +107,10 @@ class SahteFis:
         if js is b._JS_BANKA_DETAY_COZ:
             kod_s = str(arg.get("kod", "004")).lstrip("0") or "0"
             return {"ID": f"BANKA-{kod_s}", "KOD": kod_s.zfill(3), "ACIKLAMA": f"BANKA {kod_s.zfill(3)}", "TIP": "5"}
+        if js is b._JS_PERSONEL_DETAY_COZ:
+            kod_s = str(arg.get("kod", "000001")).lstrip("0") or "0"
+            ad = str(arg.get("ad") or f"PERSONEL {kod_s.zfill(6)}")
+            return {"ID": f"PERS-{kod_s}", "KOD": kod_s.zfill(6), "ACIKLAMA": ad, "TIP": "1"}
         if js is b._JS_DETAY_BAKIYE_OKU:
             hid = str(arg.get("hesapId") or "")
             did = str(arg.get("detayHesapId") or "")
