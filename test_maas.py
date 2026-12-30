@@ -94,22 +94,22 @@ class TestMaasBordrosu(unittest.TestCase):
         self.assertEqual(k1.gelir_v_ode, Decimal("64740.23"))
         self.assertEqual(k1.damga_v_ode, Decimal("1275.01"))
 
-        # Hazine indirimi hariç ve dahil toplamlar
+        # Hazine İndirimi kaldırıldığı için toplam 61 satır (1.140.667,44 TL)
         self.assertEqual(sonuc.hazine_haric_toplam, Decimal("1140667.44"))
-        self.assertEqual(sonuc.hazine_toplam, Decimal("8044.80"))
-        self.assertEqual(sonuc.toplam_borc, Decimal("1148712.24"))
-        self.assertEqual(sonuc.toplam_alacak, Decimal("1148712.24"))
+        self.assertEqual(sonuc.hazine_toplam, Decimal("0.00"))
+        self.assertEqual(sonuc.toplam_borc, Decimal("1140667.44"))
+        self.assertEqual(sonuc.toplam_alacak, Decimal("1140667.44"))
         self.assertEqual(sonuc.fark, Decimal("0.00"))
         self.assertTrue(sonuc.dengeli)
         self.assertTrue(sonuc.basima_hazir)
 
-    def test_satir_sirasi_hesap_kodlari_ve_hazine_sonda(self):
+    def test_satir_sirasi_hesap_kodlari_ve_hazine_yok(self):
         sonuc = mp.bordro_metnini_coz(
             KASIM_2026_METIN,
             personel_listesi=mp.VARSAYILAN_PERSONEL,
         )
-        # 6 Borç + 13 Net + 11 GV + 11 DV + 6 SGK İşçi + 6 SGK İşv + 4 İşsiz İşçi + 4 İşsiz İşv + 8 Hazine = 69
-        self.assertEqual(len(sonuc.satirlar), 69)
+        # 6 Borç + 13 Net + 11 GV + 11 DV + 6 SGK İşçi + 6 SGK İşv + 4 İşsiz İşçi + 4 İşsiz İşv = 61
+        self.assertEqual(len(sonuc.satirlar), 61)
 
         ilk_6 = [(s.hesap_no, s.detay_kod, s.aciklama, s.borc, s.alacak) for s in sonuc.satirlar[:6]]
         self.assertEqual(
@@ -140,18 +140,10 @@ class TestMaasBordrosu(unittest.TestCase):
         self.assertNotIn("000007", gv_kodlar)
         self.assertEqual(len(gv_kodlar), 11)
 
-        # Hazine İndirimi satırları EN SONDA olmalı (son 8 satır)
-        hazine_satirlar = sonuc.satirlar[-8:]
-        self.assertTrue(all(s.bolum == "C-HAZINE" for s in hazine_satirlar))
-        self.assertEqual(
-            [(s.hesap_no, s.detay_kod, s.borc, s.alacak) for s in hazine_satirlar[:2]],
-            [
-                ("361.01.002", "000008", Decimal("2582.25"), Decimal("0.00")),
-                ("602.01", "000008", Decimal("0.00"), Decimal("2582.25")),
-            ],
-        )
-        # Hazine dışındaki hiçbir satır C-HAZINE olmamalı
-        self.assertTrue(all(s.bolum != "C-HAZINE" for s in sonuc.satirlar[:-8]))
+        # Hazine İndirimi satırları artık üretilmemeli (hiçbir C-HAZINE veya 602.01 satırı yok)
+        self.assertTrue(all(s.bolum != "C-HAZINE" for s in sonuc.satirlar))
+        self.assertTrue(all(s.hesap_no != "602.01" for s in sonuc.satirlar))
+        self.assertTrue(all("HAZİNE" not in s.aciklama for s in sonuc.satirlar))
 
     def test_listede_olmayan_yeni_kisi_uyari_ve_kilit(self):
         ek_satir = """
@@ -193,17 +185,17 @@ SGK Sicil No TC Kimlik No İşe Giriş T. İşten Çıkış T. Küm.Gelir V.Mat.
         motor = b.MaasMotoru(sahte, [], log=lambda _m: None, olay=lambda *a: olaylar.append(a), ayar=ayar)
         res = motor.calistir(sonuc.satirlar, "KASIM MAAŞ", oto_kaydet=True)
 
-        self.assertEqual(res.yazilan, 69)
+        self.assertEqual(res.yazilan, 61)
         self.assertTrue(res.kaydedildi)
         self.assertTrue(res.sablon_kaydedildi)
         self.assertTrue(res.fis_silindi)
         self.assertEqual(sahte.sablonlar[0]["ad"], "KASIM MAAŞ")
-        self.assertEqual(sahte.sablonlar[0]["satir"], 69)
+        self.assertEqual(sahte.sablonlar[0]["satir"], 61)
         self.assertEqual(len(sahte.silinen_fisler), 1)
         self.assertEqual(len(sahte.kayitli), 0)
 
         yazilan_satirlar = sahte.silinen_fisler[0]["rows"]
-        self.assertEqual(len(yazilan_satirlar), 69)
+        self.assertEqual(len(yazilan_satirlar), 61)
         # 770.* satırlarında detay BOŞ olmalı
         for r in yazilan_satirlar[:6]:
             self.assertTrue(r["hesapno"].startswith("770"))
@@ -211,11 +203,11 @@ SGK Sicil No TC Kimlik No İşe Giriş T. İşten Çıkış T. Küm.Gelir V.Mat.
         # Personel detay satırları dolu olmalı
         for r in yazilan_satirlar[6:]:
             self.assertTrue(r["detayid"].startswith("PERS-"))
-        # Toplam borç == alacak == 1.148.712,24 TL
+        # Toplam borç == alacak == 1.140.667,44 TL (Hazine İndirimi hariç)
         bt = sum((b.tr_decimal(r["borc"]) for r in yazilan_satirlar), Decimal("0.00"))
         at = sum((b.tr_decimal(r["alacak"]) for r in yazilan_satirlar), Decimal("0.00"))
-        self.assertEqual(bt, Decimal("1148712.24"))
-        self.assertEqual(at, Decimal("1148712.24"))
+        self.assertEqual(bt, Decimal("1140667.44"))
+        self.assertEqual(at, Decimal("1140667.44"))
 
     def test_personel_json_kaydet_yukle(self):
         with tempfile.TemporaryDirectory() as d:
@@ -291,7 +283,7 @@ SGK Sicil No TC Kimlik No İşe Giriş T. İşten Çıkış T. Küm.Gelir V.Mat.
                     gonder_mock.assert_called_once()
                     args = gonder_mock.call_args[0]
                     self.assertEqual(args[0], "maas")
-                    self.assertEqual(len(args[1]), 69)
+                    self.assertEqual(len(args[1]), 61)
                     self.assertEqual(args[2], "KASIM MAAŞ")
                     u.mesgul = False
 
