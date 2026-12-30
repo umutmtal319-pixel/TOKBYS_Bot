@@ -808,20 +808,7 @@ def maas_fis_satirlari_uret(
             )
 
     hazine_haric_borc = sum((s.borc for s in satirlar), SIFIR).quantize(KURUS)
-
-    # C) HAZİNE İNDİRİMİ (EN SONDA — kişi bazında)
     hazine_toplam = SIFIR
-    for k in sirali:
-        if k.hazine_ind > SIFIR:
-            _ekle(
-                "361.01.002", k.kod, f"{k.kisaltma} HAZİNE İND.", k.hazine_ind, SIFIR,
-                kisi_adi=k.ad_soyad, grup=k.grup, bolum="C-HAZINE", eslesmedi=not k.eslesti,
-            )
-            _ekle(
-                "602.01", k.kod, f"{k.kisaltma} HAZİNE İND.", SIFIR, k.hazine_ind,
-                kisi_adi=k.ad_soyad, grup=k.grup, bolum="C-HAZINE", eslesmedi=not k.eslesti,
-            )
-            hazine_toplam = (hazine_toplam + k.hazine_ind).quantize(KURUS)
 
     toplam_borc = sum((s.borc for s in satirlar), SIFIR).quantize(KURUS)
     toplam_alacak = sum((s.alacak for s in satirlar), SIFIR).quantize(KURUS)
