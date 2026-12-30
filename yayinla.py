@@ -31,6 +31,7 @@ KAYNAK_DOSYALAR = (
     "app.py",
     "browser.py",
     "parser.py",
+    "maas_parser.py",
     "ayarlar.py",
     "updater.py",
     "yayinla.py",
@@ -41,6 +42,7 @@ KAYNAK_DOSYALAR = (
     "test_th.py",
     "test_kom.py",
     "test_takip.py",
+    "test_maas.py",
     "test_updater.py",
 )
 
