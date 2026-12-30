@@ -24,6 +24,7 @@ from tkinter import filedialog, ttk
 import customtkinter as ctk
 
 import parser as rapor
+import maas_parser
 from ayarlar import (Ayarlar, DESTEK_EPOSTA, _uygulama_dizini, ctk_tema_modu,
                      rehber_gosterildi_kaydet, son_islem_kaydet, son_rapor_klasoru_kaydet)
 from browser import (DURUM_BULUNAMADI, DURUM_BULUNDU, DURUM_COKLU, DURUM_HATA, DURUM_KONTROL,
@@ -1205,6 +1206,9 @@ class Uygulama(ctk.CTk):
         self._toast_cerceve: ctk.CTkFrame | None = None
         self._kod_onizle_cb = None                     # Komisyon penceresi anlık önizleme callback'i
         self._aday_ara_cb = None                       # Ortak seçici canlı TOKBYS arama callback'i
+        self._maas_durum_cb = None                     # Maaş bordrosu penceresi satır durum callback'i
+        self._maas_sonuc_cb = None                     # Maaş bordrosu penceresi sonuç/kilit callback'i
+        self._maas_pen = None                          # Açık Maaş bordrosu penceresi referansı
         self._son_atlanan_kayitlar: list[str] = []     # Başlamadan atlanan uyuşmaz/eksik kayıtlar
         self._kagit_toplam_son = ""
         self._aktif_islem: tuple[str, str] | None = None
@@ -1428,40 +1432,43 @@ class Uygulama(ctk.CTk):
         yan.pack(side="left", fill="both", expand=True)
 
         yan_marka = tk.Canvas(
-            yan, width=255, height=90, bg="#0F172A", bd=0, highlightthickness=0,
+            yan, width=255, height=82, bg="#0F172A", bd=0, highlightthickness=0,
         )
-        yan_marka.pack(fill="x", pady=(0, 4))
+        yan_marka.pack(fill="x", pady=(0, 2))
         if self._nemrut_yan_img is not None:
             yan_marka.create_image(0, 0, image=self._nemrut_yan_img, anchor="nw")
         if self._logo_img is not None:
-            yan_marka.create_image(18, 44, image=self._logo_img, anchor="w")
+            yan_marka.create_image(18, 40, image=self._logo_img, anchor="w")
         else:
-            yan_marka.create_rectangle(18, 27, 22, 61, fill="#3B82F6", outline="")
+            yan_marka.create_rectangle(18, 23, 22, 57, fill="#3B82F6", outline="")
         yan_marka.create_text(
-            66, 34, text="TOKBYS", anchor="w",
+            66, 30, text="TOKBYS", anchor="w",
             fill="#FFFFFF", font=("Segoe UI", 14, "bold"),
         )
         yan_marka.create_text(
-            66, 56, text="Fiş Giriş Otomasyonu", anchor="w",
+            66, 52, text="Fiş Giriş Otomasyonu", anchor="w",
             fill="#CBD5E1", font=("Segoe UI", 10),
         )
         self._lbl_logo = None
 
         # 1) Veri Girişi
-        self._bolum_basligi(yan, "VERİ GİRİŞİ", ust_bosluk=6)
+        self._bolum_basligi(yan, "VERİ GİRİŞİ", ust_bosluk=4)
         self.btn_txt = _dugme(yan, "Halkbank .txt Yükle", self._halkbank_yukle, "ana",
-                              image=self._ikonlar.get("dosya"), compound="left", height=32)
+                              image=self._ikonlar.get("dosya"), compound="left", height=30)
         self.btn_txt.pack(fill="x", padx=16, pady=(0, 3))
         self.btn_havuz = _dugme(yan, "Gün Havuzu", self._gun_havuzu_penceresi, "ikincil",
-                                image=self._ikonlar.get("havuz"), compound="left", height=32)
+                                image=self._ikonlar.get("havuz"), compound="left", height=30)
         self.btn_havuz.pack(fill="x", padx=16, pady=(0, 3))
         self.btn_manuel = _dugme(yan, "Elle Liste Gir (TH / KOM)", self._manuel_liste, "ikincil",
-                                 image=self._ikonlar.get("liste"), compound="left", height=32)
-        self.btn_manuel.pack(fill="x", padx=16, pady=(0, 2))
+                                 image=self._ikonlar.get("liste"), compound="left", height=30)
+        self.btn_manuel.pack(fill="x", padx=16, pady=(0, 3))
+        self.btn_maas = _dugme(yan, "Maaş Bordrosu (PDF)", self._maas_bordrosu_penceresi, "ikincil",
+                               image=self._ikonlar.get("dosya"), compound="left", height=30)
+        self.btn_maas.pack(fill="x", padx=16, pady=(0, 2))
         self._havuz_butonu_guncelle()
 
         # 2) Tarayıcı
-        self._bolum_basligi(yan, "TARAYICI", ust_bosluk=6)
+        self._bolum_basligi(yan, "TARAYICI", ust_bosluk=4)
         self.btn_tarayici_ac = _dugme(
             yan, "Tarayıcıyı Aç", self._tarayici_ac, "ikincil",
             image=self._ikonlar.get("tarayici"), compound="left", height=30,
@@ -1474,18 +1481,18 @@ class Uygulama(ctk.CTk):
         self.btn_baglan.pack(fill="x", padx=16, pady=(0, 2))
 
         # 3) Fiş İşlemleri
-        self._bolum_basligi(yan, "FİŞ İŞLEMLERİ", ust_bosluk=6)
+        self._bolum_basligi(yan, "FİŞ İŞLEMLERİ", ust_bosluk=4)
         self.btn_eslestir = _dugme(
             yan, "Ortakları Eşleştir", self._eslestir, "ikincil",
-            image=self._ikonlar.get("eslestir"), compound="left", height=32, font_weight="bold",
+            image=self._ikonlar.get("eslestir"), compound="left", height=30, font_weight="bold",
         )
         self.btn_eslestir.pack(fill="x", padx=16, pady=(0, 3))
         self.btn_th = _dugme(yan, "Tahsilat (TH) Başlat", self._th_baslat, "baslat",
-                             image=self._ikonlar.get("baslat"), compound="left", height=32)
+                             image=self._ikonlar.get("baslat"), compound="left", height=30)
         self.btn_th.pack(fill="x", padx=16, pady=(0, 3))
         self.btn_kom = _dugme(yan, "Komisyon (KOM) Başlat", self._kom_baslat, "baslat",
-                              image=self._ikonlar.get("baslat"), compound="left", height=32)
-        self.btn_kom.pack(fill="x", padx=16, pady=(0, 6))
+                              image=self._ikonlar.get("baslat"), compound="left", height=30)
+        self.btn_kom.pack(fill="x", padx=16, pady=(0, 5))
         ctk.CTkSwitch(
             yan,
             text="Sonunda Otomatik Kaydet",
@@ -1990,6 +1997,8 @@ class Uygulama(ctk.CTk):
         self.btn_baglan.configure(state=durum)
         if hasattr(self, "btn_havuz"):
             self.btn_havuz.configure(state=durum)
+        if hasattr(self, "btn_maas"):
+            self.btn_maas.configure(state=durum)
         self.btn_eslestir.configure(state=durum if self.kayitlar else "disabled")
         self.btn_th.configure(state=durum if (self.kayitlar and self.mod == "TH") else "disabled")
         kom_var = any(not k.atlandi and k.txn == "KOM" for k in self.kayitlar)
@@ -5071,6 +5080,473 @@ class Uygulama(ctk.CTk):
 
         pen_timers.append(pen.after(80, _odakla))
 
+    # ------------------------------------------------------- Maaş Bordrosu (PDF)
+    def _maas_bordrosu_penceresi(self) -> None:
+        if self._maas_pen is not None:
+            try:
+                if self._maas_pen.winfo_exists():
+                    self._maas_pen.deiconify()
+                    self._maas_pen.lift()
+                    self._maas_pen.focus_force()
+                    return
+            except Exception:
+                self._maas_pen = None
+
+        pen = ctk.CTkToplevel(self, fg_color=RENK["zemin"])
+        self._maas_pen = pen
+        pen.title("Maaş Bordrosu (PDF) — TOKBYS Mahsup Fişi")
+        ekran_yuk = pen.winfo_screenheight() or 768
+        hedef_yuk = min(700, max(600, ekran_yuk - 70))
+        pen.geometry(f"1140x{hedef_yuk}")
+        pen.minsize(980, 560)
+        pen.transient(self)
+
+        durum_veri: dict[str, maas_parser.MaasBordroSonucu | None] = {"bordro": None}
+        fis_aciklama_var = tk.StringVar(value="")
+        fis_tarihi_var = tk.StringVar(value="")
+        dosya_lbl_var = tk.StringVar(value="Henüz PDF seçilmedi")
+        kpi_kisi_var = tk.StringVar(value="—")
+        kpi_satir_var = tk.StringVar(value="—")
+        kpi_borc_var = tk.StringVar(value="—")
+        kpi_alacak_var = tk.StringVar(value="—")
+        kpi_hazine_var = tk.StringVar(value="—")
+        denge_var = tk.StringVar(value="PDF seçilmedi")
+        kilit_var = tk.StringVar(value="Önce bir Maaş Bordrosu PDF dosyası seçin.")
+        uyari_var = tk.StringVar(value="")
+
+        # 1) Üst kontrol çubuğu
+        f_ust = self._kart(pen)
+        f_ust.pack(fill="x", padx=16, pady=(14, 8))
+        ust_ic = ctk.CTkFrame(f_ust, fg_color="transparent")
+        ust_ic.pack(fill="x", padx=14, pady=10)
+
+        def _pdf_sec() -> None:
+            baslangic_dizin = getattr(self.ayar, "son_rapor_klasoru", "") or str(_uygulama_dizini())
+            if not Path(baslangic_dizin).is_dir():
+                baslangic_dizin = str(_uygulama_dizini())
+            yol = filedialog.askopenfilename(
+                parent=pen,
+                title="Maaş Bordrosu PDF Dosyasını Seç",
+                initialdir=baslangic_dizin,
+                filetypes=[("PDF dosyaları", "*.pdf"), ("Tüm dosyalar", "*.*")],
+            )
+            if not yol:
+                return
+            try:
+                sonuc = maas_parser.maas_pdf_oku(yol)
+            except Exception as e:  # noqa: BLE001
+                self._hata_bildir("PDF Okunamadı", e, parent=pen)
+                return
+            self._maas_yukle_uygula(sonuc)
+            self._log(
+                f"Maaş bordrosu yüklendi: {Path(yol).name} — "
+                f"{len(sonuc.kisiler)} kişi, {len(sonuc.satirlar)} satır, "
+                f"Borç {tl(sonuc.toplam_borc)} / Alacak {tl(sonuc.toplam_alacak)} TL"
+            )
+
+        def _personel_duzenle() -> None:
+            self._maas_personel_penceresi(pen, on_save=lambda: (
+                self._maas_yukle_uygula(maas_parser.bordro_yeniden_eslestir(durum_veri["bordro"]))
+                if durum_veri["bordro"] is not None else None
+            ))
+
+        btn_pdf = _dugme(ust_ic, "📄 PDF Seç", _pdf_sec, "ana", width=128, height=34)
+        btn_pdf.pack(side="left", padx=(0, 8))
+        btn_pers = _dugme(ust_ic, "👥 Personel Listesi", _personel_duzenle, "ikincil", width=155, height=34)
+        btn_pers.pack(side="left", padx=(0, 14))
+
+        ctk.CTkLabel(ust_ic, text="Fiş Açıklaması:", font=_f(11, "bold"),
+                     text_color=RENK["soluk"]).pack(side="left", padx=(0, 4))
+        ent_acik = _girdi_kutusu(ust_ic, textvariable=fis_aciklama_var, width=165, height=34, font=_f(12, "bold"))
+        ent_acik.pack(side="left", padx=(0, 12))
+
+        ctk.CTkLabel(ust_ic, text="Fiş Tarihi (ops.):", font=_f(11, "bold"),
+                     text_color=RENK["soluk"]).pack(side="left", padx=(0, 4))
+        ent_tar = _girdi_kutusu(ust_ic, textvariable=fis_tarihi_var, width=115, height=34, font=_f(12))
+        ent_tar.pack(side="left", padx=(0, 12))
+
+        ctk.CTkLabel(ust_ic, textvariable=dosya_lbl_var, font=_f(11),
+                     text_color=RENK["soluk"], anchor="e").pack(side="right", fill="x", expand=True)
+
+        # 2) KPI & Denge Kilidi şeridi
+        f_kpi = self._kart(pen)
+        f_kpi.pack(fill="x", padx=16, pady=(0, 8))
+        kpi_ic = ctk.CTkFrame(f_kpi, fg_color="transparent")
+        kpi_ic.pack(fill="x", padx=16, pady=6)
+
+        def _mk_kpi(baslik: str, var: tk.StringVar) -> None:
+            c = ctk.CTkFrame(kpi_ic, fg_color="transparent")
+            c.pack(side="left", padx=(0, 20), pady=2)
+            ctk.CTkLabel(c, text=baslik, font=_f(10), text_color=RENK["soluk"]).pack(anchor="w")
+            ctk.CTkLabel(c, textvariable=var, font=_f(14, "bold"), text_color=RENK["yazi"]).pack(anchor="w")
+
+        _mk_kpi("Kişi", kpi_kisi_var)
+        _mk_kpi("Fiş Satırı", kpi_satir_var)
+        _mk_kpi("Toplam Borç", kpi_borc_var)
+        _mk_kpi("Toplam Alacak", kpi_alacak_var)
+        _mk_kpi("Hazine İnd.", kpi_hazine_var)
+
+        rozet_denge = ctk.CTkFrame(kpi_ic, fg_color=RENK["rozet_bg"], corner_radius=12)
+        rozet_denge.pack(side="right", pady=4)
+        lbl_denge = ctk.CTkLabel(
+            rozet_denge, textvariable=denge_var, font=_f(12, "bold"),
+            text_color=RENK["soluk"], padx=14, pady=6,
+        )
+        lbl_denge.pack()
+
+        # 3) Uyarı şeridi (gerekirse görünür)
+        f_uyari = ctk.CTkFrame(pen, fg_color=RENK["uyari_rozet"], corner_radius=6,
+                               border_width=1, border_color=RENK["uyari"])
+        lbl_uyari = ctk.CTkLabel(
+            f_uyari, textvariable=uyari_var, font=_f(11, "bold"),
+            text_color=RENK["uyari_yazi"], anchor="w", justify="left", wraplength=1060,
+        )
+        lbl_uyari.pack(fill="x", padx=12, pady=8)
+
+        # 4) Alt çubuk (tablodan önce pack et ki her yükseklikte görünsün)
+        f_alt = self._kart(pen)
+        f_alt.pack(side="bottom", fill="x", padx=16, pady=(6, 14))
+        alt_ic = ctk.CTkFrame(f_alt, fg_color="transparent")
+        alt_ic.pack(fill="x", padx=16, pady=10)
+
+        ctk.CTkSwitch(
+            alt_ic,
+            text="Sonunda Otomatik Kaydet",
+            variable=self.oto_kaydet,
+            command=self._oto_kaydet_degisti,
+            font=_f(11),
+            text_color=RENK["alt_yazi"],
+            progress_color=RENK["baslat"],
+            fg_color=("#DCE2EC", "#323948"),
+        ).pack(side="left", padx=(0, 12))
+
+        _dugme(alt_ic, "Acil Durdur", self._acil_durdur, "tehlike", width=120, height=34, font_weight="bold").pack(
+            side="left", padx=(0, 12)
+        )
+
+        lbl_kilit = ctk.CTkLabel(
+            alt_ic, textvariable=kilit_var, font=_f(11), text_color=RENK["soluk"], anchor="w",
+        )
+        lbl_kilit.pack(side="left", fill="x", expand=True, padx=(0, 10))
+
+        def _baslat() -> None:
+            bordro = durum_veri["bordro"]
+            if bordro is None:
+                return
+            if not bordro.dengeli:
+                OzelMesajKutusu.hata(
+                    pen,
+                    "Denge Kilidi",
+                    f"Toplam Borç ({tl(bordro.toplam_borc)} TL) ≠ Toplam Alacak ({tl(bordro.toplam_alacak)} TL).\n"
+                    f"Fark: {tl(bordro.fark)} TL. Denge sağlanmadan TOKBYS'e basılamaz.",
+                )
+                return
+            if bordro.eslesmeyenler:
+                isimler = "\n".join(f"• {e.ad_soyad} (TC: {e.tc_no or '-'})" for e in bordro.eslesmeyenler)
+                OzelMesajKutusu.hata(
+                    pen,
+                    "Eşleşmeyen Kişi",
+                    f"Personel listesinde bulunmayan {len(bordro.eslesmeyenler)} kişi var:\n\n{isimler}\n\n"
+                    "Önce 'Personel Listesi' butonundan ekleyin.",
+                )
+                return
+            if self.mesgul:
+                OzelMesajKutusu.uyari(pen, "İşlem Devam Ediyor", "Önce çalışan işlemi durdurun.")
+                return
+            if not self._fis_hazir_mi(parent=pen):
+                return
+            t_str = fis_tarihi_var.get().strip()
+            tarih_guncelle = False
+            if t_str:
+                if not re.fullmatch(r"\d{2}\.\d{2}\.\d{4}", t_str):
+                    OzelMesajKutusu.hata(pen, "Hatalı Tarih", f"Fiş tarihi GG.AA.YYYY biçiminde olmalı: {t_str!r}")
+                    return
+                res_t = self._fis_tarihi_kontrol_et(t_str)
+                if res_t is None:
+                    return
+                tarih_guncelle = res_t
+            acik = fis_aciklama_var.get().strip() or bordro.fis_aciklama or "MAAŞ"
+            oto = self.oto_kaydet.get()
+            oto_sablon = oto and bool(getattr(self.ayar, "oto_sablon_kaydet", False))
+            oto_not = (
+                "DİKKAT: Otomatik Kaydet AÇIK: fiş doldurulunca kaydedilecek"
+                + (" ve örnek şablon kurulduktan sonra FİŞ SİLİNECEK.\n" if oto_sablon else ".\n")
+                if oto
+                else "Güvenli Test Modu: fiş doldurulacak, KAYDETMEYECEK.\n"
+            )
+            sag_uyari = (
+                "\n\nUYARI: PDF genel toplamlarıyla çapraz doğrulama farkı tespit edildi:\n"
+                + "\n".join(f"• {h}" for h in bordro.saglama_hatalari[:4])
+                if bordro.saglama_hatalari
+                else ""
+            )
+            if not OzelMesajKutusu.soru(
+                pen,
+                "Maaş Bordrosu Fişi",
+                f"{len(bordro.kisiler)} kişi, {len(bordro.satirlar)} satır\n"
+                f"Fiş Açıklaması: {acik}\n"
+                f"Toplam Borç = Alacak: {tl(bordro.toplam_borc)} TL\n"
+                f"(Hazine hariç: {tl(bordro.hazine_haric_toplam)} TL | Hazine: {tl(bordro.hazine_toplam)} TL)\n\n"
+                f"{oto_not}{sag_uyari}\n\n"
+                "Fiş İşlemleri ekranındaki YENİ BOŞ Mahsup Fişine yazılsın mı?",
+                vurgu="tehlike" if (oto or bordro.saglama_hatalari) else "normal",
+            ):
+                return
+            for s in bordro.satirlar:
+                if tree.exists(str(s.sira)):
+                    vals = list(tree.item(str(s.sira), "values"))
+                    vals[6] = "Sırada"
+                    tree.item(str(s.sira), values=vals, tags=())
+            self.mesgul = True
+            self._butonlari_guncelle()
+            self._maas_buton_guncelle()
+            self.isci.gonder("maas", list(bordro.satirlar), acik, oto, t_str, tarih_guncelle)
+
+        btn_bas = _dugme(alt_ic, "TOKBYS'e Bas", _baslat, "baslat", width=165, height=36)
+        btn_bas.pack(side="right")
+
+        # 5) Önizleme Tablosu
+        f_tablo = self._kart(pen)
+        f_tablo.pack(fill="both", expand=True, padx=16, pady=(0, 4))
+        tablo_ic = ctk.CTkFrame(f_tablo, fg_color="transparent")
+        tablo_ic.pack(fill="both", expand=True, padx=10, pady=10)
+        kols = (
+            ("sira", "Sıra", 46, "center"),
+            ("hesap", "Hesap No", 125, "center"),
+            ("detay", "Detay Kod", 95, "center"),
+            ("aciklama", "Açıklama", 320, "w"),
+            ("borc", "Borç (TL)", 130, "e"),
+            ("alacak", "Alacak (TL)", 130, "e"),
+            ("durum", "Durum", 145, "center"),
+        )
+        tree = ttk.Treeview(tablo_ic, columns=[c[0] for c in kols], show="headings", selectmode="browse")
+        for a, b, g, h in kols:
+            tree.heading(a, text=b)
+            tree.column(a, width=g, anchor=h, stretch=(a == "aciklama"))
+        sb = ctk.CTkScrollbar(
+            tablo_ic, orientation="vertical", command=tree.yview,
+            fg_color=RENK["giris"], button_color=RENK["ikincil"], button_hover_color=RENK["ikincil_koyu"],
+            corner_radius=4,
+        )
+        tree.configure(yscrollcommand=sb.set)
+        sb.pack(side="right", fill="y", padx=(6, 0))
+        tree.pack(side="left", fill="both", expand=True)
+        for etiket in ("ok", "uyari", "hata", "zebra"):
+            renk_cift = RENK.get(etiket)
+            if renk_cift:
+                tree.tag_configure(etiket, background=_renk_sec(renk_cift))
+
+        def _buton_durumu_yenile() -> None:
+            if not pen.winfo_exists():
+                return
+            bordro = durum_veri["bordro"]
+            if bordro is None:
+                btn_bas.configure(state="disabled")
+                kilit_var.set("Önce bir Maaş Bordrosu PDF dosyası seçin.")
+                lbl_kilit.configure(text_color=RENK["soluk"])
+                return
+            if self.mesgul:
+                btn_bas.configure(state="disabled")
+                kilit_var.set("İşlem devam ediyor...")
+                lbl_kilit.configure(text_color=RENK["vurgu_yazi"])
+                return
+            if not bordro.dengeli:
+                btn_bas.configure(state="disabled")
+                kilit_var.set(f"KİLİTLİ: Borç ≠ Alacak (Fark: {tl(bordro.fark)} TL)")
+                lbl_kilit.configure(text_color=RENK["hata_yazi"])
+                return
+            if bordro.eslesmeyenler:
+                btn_bas.configure(state="disabled")
+                kilit_var.set(f"KİLİTLİ: {len(bordro.eslesmeyenler)} eşleşmeyen kişi var (Personel Listesi'nden ekleyin).")
+                lbl_kilit.configure(text_color=RENK["uyari_yazi"])
+                return
+            btn_bas.configure(state="normal")
+            kilit_var.set(f"Hazır: {len(bordro.satirlar)} satır • Hazine hariç {tl(bordro.hazine_haric_toplam)} TL")
+            lbl_kilit.configure(text_color=RENK["ok_yazi"])
+
+        def _bordro_goster(sonuc: maas_parser.MaasBordroSonucu) -> None:
+            if not pen.winfo_exists():
+                return
+            durum_veri["bordro"] = sonuc
+            fis_aciklama_var.set(sonuc.fis_aciklama)
+            dosya_lbl_var.set(f"{sonuc.dosya_adi}  •  {sonuc.yil} {sonuc.ay}".strip(" •"))
+            kpi_kisi_var.set(str(len(sonuc.kisiler)))
+            kpi_satir_var.set(str(len(sonuc.satirlar)))
+            kpi_borc_var.set(f"{tl(sonuc.toplam_borc)} TL")
+            kpi_alacak_var.set(f"{tl(sonuc.toplam_alacak)} TL")
+            kpi_hazine_var.set(f"{tl(sonuc.hazine_toplam)} TL")
+
+            if sonuc.dengeli and not sonuc.eslesmeyenler:
+                denge_var.set(f"DENGELİ (Fark: 0,00 TL)")
+                rozet_denge.configure(fg_color=RENK["ok_rozet"])
+                lbl_denge.configure(text_color=RENK["ok_yazi"])
+            elif not sonuc.dengeli:
+                denge_var.set(f"DENGESİZ — Fark: {tl(sonuc.fark)} TL")
+                rozet_denge.configure(fg_color=RENK["hata"])
+                lbl_denge.configure(text_color=RENK["hata_yazi"])
+            else:
+                denge_var.set(f"{len(sonuc.eslesmeyenler)} Eşleşmeyen Kişi")
+                rozet_denge.configure(fg_color=RENK["uyari_rozet"])
+                lbl_denge.configure(text_color=RENK["uyari_yazi"])
+
+            if sonuc.uyarilar:
+                uyari_var.set("  |  ".join(sonuc.uyarilar[:4]) + (
+                    f"  (+{len(sonuc.uyarilar) - 4} uyarı daha)" if len(sonuc.uyarilar) > 4 else ""
+                ))
+                f_uyari.pack(fill="x", padx=16, pady=(0, 8), before=f_tablo)
+            else:
+                f_uyari.pack_forget()
+
+            tree.delete(*tree.get_children())
+            for i, s in enumerate(sonuc.satirlar):
+                dur = "EŞLEŞMEDİ" if s.eslesmedi else ("Hazine İnd." if s.bolum == "C-HAZINE" else "Hazır")
+                tag = ("uyari",) if s.eslesmedi else (("zebra",) if i % 2 else ())
+                tree.insert(
+                    "", "end", iid=str(s.sira),
+                    values=(
+                        s.sira,
+                        s.hesap_no,
+                        s.detay_kod or "—",
+                        s.aciklama,
+                        tl(s.borc) if s.borc > Decimal("0.00") else "",
+                        tl(s.alacak) if s.alacak > Decimal("0.00") else "",
+                        dur,
+                    ),
+                    tags=tag,
+                )
+            _buton_durumu_yenile()
+
+        def _satir_durum_cb(sira: int, metin: str, etiket: str) -> None:
+            if not pen.winfo_exists() or not tree.exists(str(sira)):
+                return
+            vals = list(tree.item(str(sira), "values"))
+            vals[6] = metin
+            tree.item(str(sira), values=vals, tags=(etiket,) if etiket else ())
+            tree.see(str(sira))
+
+        def _sonuc_cb(s) -> None:
+            if not pen.winfo_exists():
+                return
+            if s is not None:
+                for iid in tree.get_children():
+                    vals = list(tree.item(iid, "values"))
+                    if vals[6] == "Sırada":
+                        vals[6] = "Yazılmadı"
+                        tree.item(iid, values=vals, tags=("uyari" if s.durduruldu else "hata",))
+            _buton_durumu_yenile()
+
+        self._maas_yukle_uygula = _bordro_goster
+        self._maas_buton_guncelle = _buton_durumu_yenile
+        self._maas_durum_cb = _satir_durum_cb
+        self._maas_sonuc_cb = _sonuc_cb
+
+        def _kapat_maas() -> None:
+            self._maas_durum_cb = None
+            self._maas_sonuc_cb = None
+            self._maas_pen = None
+            pen.destroy()
+
+        pen.protocol("WM_DELETE_WINDOW", _kapat_maas)
+        _buton_durumu_yenile()
+
+    def _maas_personel_penceresi(self, parent, on_save=None) -> None:
+        """maas_personel.json kişi ve grup eşleştirme tablosu düzenleyicisi."""
+        pen = ctk.CTkToplevel(parent, fg_color=RENK["zemin"])
+        pen.title("Maaş Personel Listesi (maas_personel.json)")
+        pen.geometry("760x500")
+        pen.minsize(640, 420)
+        pen.transient(parent)
+        liste = maas_parser.personel_listesi_yukle()
+
+        f_ust = self._kart(pen)
+        f_ust.pack(fill="x", padx=14, pady=(12, 6))
+        kod_v = tk.StringVar()
+        ad_v = tk.StringVar()
+        kis_v = tk.StringVar()
+        tc_v = tk.StringVar()
+        grup_v = tk.StringVar(value="personel")
+
+        g_ic = ctk.CTkFrame(f_ust, fg_color="transparent")
+        g_ic.pack(fill="x", padx=10, pady=8)
+        for lbl, var, w in (
+            ("Kod", kod_v, 72), ("Ad Soyad", ad_v, 180), ("Kısaltma", kis_v, 120), ("TC No", tc_v, 118),
+        ):
+            c = ctk.CTkFrame(g_ic, fg_color="transparent")
+            c.pack(side="left", padx=(0, 8))
+            ctk.CTkLabel(c, text=lbl, font=_f(10), text_color=RENK["soluk"]).pack(anchor="w")
+            _girdi_kutusu(c, textvariable=var, width=w, height=30, font=_f(11)).pack()
+        cg = ctk.CTkFrame(g_ic, fg_color="transparent")
+        cg.pack(side="left", padx=(0, 8))
+        ctk.CTkLabel(cg, text="Grup", font=_f(10), text_color=RENK["soluk"]).pack(anchor="w")
+        ctk.CTkOptionMenu(
+            cg, variable=grup_v, values=["baskan", "yonetim", "denetim", "personel"], width=105, height=30,
+        ).pack()
+
+        f_tab = self._kart(pen)
+        f_tab.pack(fill="both", expand=True, padx=14, pady=4)
+        kols = (("kod", "Kod", 80, "center"), ("ad", "Ad Soyad", 220, "w"),
+                ("kis", "Kısaltma", 130, "w"), ("tc", "TC Kimlik No", 130, "center"),
+                ("grup", "Grup", 95, "center"))
+        tree = ttk.Treeview(f_tab, columns=[c[0] for c in kols], show="headings", selectmode="browse")
+        for a, b, g, h in kols:
+            tree.heading(a, text=b)
+            tree.column(a, width=g, anchor=h, stretch=(a == "ad"))
+        tree.pack(fill="both", expand=True, padx=8, pady=8)
+
+        def _yenile() -> None:
+            tree.delete(*tree.get_children())
+            for i, p in enumerate(liste):
+                tree.insert("", "end", iid=str(i), values=(p.kod, p.ad_soyad, p.kisaltma, p.tc_no, p.grup))
+
+        def _secildi(_e=None) -> None:
+            sel = tree.selection()
+            if not sel:
+                return
+            p = liste[int(sel[0])]
+            kod_v.set(p.kod)
+            ad_v.set(p.ad_soyad)
+            kis_v.set(p.kisaltma)
+            tc_v.set(p.tc_no)
+            grup_v.set(p.grup)
+
+        def _ekle_guncelle() -> None:
+            kod = re.sub(r"\D", "", kod_v.get()).zfill(6) if kod_v.get().strip() else ""
+            ad = ad_v.get().strip()
+            kis = kis_v.get().strip() or ad
+            tc = re.sub(r"\D", "", tc_v.get())
+            if not kod or not ad:
+                OzelMesajKutusu.uyari(pen, "Eksik Bilgi", "Kod ve Ad Soyad zorunludur.")
+                return
+            kayit = maas_parser.PersonelKaydi(kod=kod, ad_soyad=ad, kisaltma=kis, tc_no=tc, grup=grup_v.get())
+            idx = next((i for i, p in enumerate(liste) if p.kod == kayit.kod or (tc and p.tc_no == tc)), None)
+            if idx is not None:
+                liste[idx] = kayit
+            else:
+                liste.append(kayit)
+            liste.sort(key=lambda p: p.kod)
+            _yenile()
+
+        def _sil() -> None:
+            sel = tree.selection()
+            if not sel:
+                return
+            liste.pop(int(sel[0]))
+            _yenile()
+
+        def _kaydet() -> None:
+            maas_parser.personel_listesi_kaydet(liste)
+            if on_save is not None:
+                on_save()
+            pen.destroy()
+
+        tree.bind("<<TreeviewSelect>>", _secildi)
+        f_alt = ctk.CTkFrame(pen, fg_color="transparent")
+        f_alt.pack(fill="x", padx=14, pady=(6, 12))
+        _dugme(f_alt, "Ekle / Güncelle", _ekle_guncelle, "ikincil", width=130, height=32).pack(side="left", padx=(0, 6))
+        _dugme(f_alt, "Seçiliyi Sil", _sil, "uyari_koyu", width=110, height=32).pack(side="left")
+        _dugme(f_alt, "Kaydet ve Kapat", _kaydet, "baslat", width=150, height=32).pack(side="right")
+        _yenile()
+
     # ------------------------------------------------------- olay döngüsü
     def _olaylari_isle(self) -> None:
         try:
@@ -5120,6 +5596,15 @@ class Uygulama(ctk.CTk):
                     self.mesgul = False
                     self._butonlari_guncelle()
                     self.after(20, lambda s=olay[1]: self._th_sonucu_goster(s))
+                elif tur == "maas_durum":
+                    if self._maas_durum_cb is not None:
+                        self._maas_durum_cb(olay[1], olay[2], olay[3])
+                elif tur == "maas_sonuc":
+                    self.mesgul = False
+                    self._butonlari_guncelle()
+                    if self._maas_sonuc_cb is not None:
+                        self._maas_sonuc_cb(olay[1])
+                    self.after(20, lambda s=olay[1]: self._maas_sonucu_goster(s))
                 elif tur == "bitti":
                     if olay[1] in ("kod_onizle", "aday_ara"):
                         continue
@@ -5150,6 +5635,8 @@ class Uygulama(ctk.CTk):
                     self._butonlari_guncelle()
                     if olay[1] in ("th", "kom", "takip"):
                         self._th_kalanlari_isaretle("hata")
+                    elif olay[1] == "maas" and self._maas_sonuc_cb is not None:
+                        self._maas_sonuc_cb(None)
                     self.after(20, lambda o=olay: self._hata_bildir("İşlem Başarısız", o[2], baglam=str(o[1])))
                 elif tur == "guncelleme_mevcut":
                     self.after(20, lambda b=olay[1]: self._guncelleme_sor_ve_baslat(b))
@@ -5219,6 +5706,29 @@ class Uygulama(ctk.CTk):
             OzelMesajKutusu.uyari(self, f"{ad} Fişi Tamam (Uyarılı)", s.mesaj + ek)
         else:
             self._bildirim_goster(f"{ad} Fişi Tamamlandı ({s.yazilan} kişi)", "ok", sure_ms=4500)
+
+    def _maas_sonucu_goster(self, s) -> None:
+        ek = ("\n\nUYARILAR:\n" + "\n".join(f"- {u}" for u in s.uyarilar)) if s.uyarilar else ""
+        self._log(s.mesaj)
+        for u in s.uyarilar:
+            self._log(f"UYARI: {u}")
+        parent = self._maas_pen if (self._maas_pen is not None and self._maas_pen.winfo_exists()) else self
+        if s.durduruldu:
+            OzelMesajKutusu.uyari(parent, "Maaş Bordrosu Durduruldu", s.mesaj + ek)
+            return
+        if s.yazilan > 0:
+            zaman_str = datetime.now().strftime("%d.%m.%Y %H:%M")
+            fis_durum = " (Şablon + Fiş Silindi)" if getattr(s, "fis_silindi", False) else ""
+            son_bilgi = f"MAAŞ ({s.yazilan} Satır{fis_durum} - {zaman_str})"
+            try:
+                son_islem_kaydet(son_bilgi)
+            except Exception as e:  # noqa: BLE001
+                self._log(f"UYARI: Son işlem kaydı yazılamadı: {e}")
+            self.son_islem_yazi.set(f"Son İşlem: {son_bilgi}")
+        if s.uyarilar:
+            OzelMesajKutusu.uyari(parent, "Maaş Bordrosu Tamam (Uyarılı)", s.mesaj + ek)
+        else:
+            self._bildirim_goster(f"Maaş Bordrosu Tamamlandı ({s.yazilan} satır)", "ok", sure_ms=4500)
 
     def _eslestirme_ozeti(self) -> None:
         sayac: dict[str, int] = {}
