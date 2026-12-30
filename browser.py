@@ -836,6 +836,18 @@ class TokbysTarayici:
             fis_tarihi_guncelle=fis_tarihi_guncelle, manuel_siralar=manuel_siralar,
         )
 
+    def maas_yaz(self, satirlar, fis_aciklama: str, oto_kaydet: bool,
+                 durdur: threading.Event, olay=lambda *a: None,
+                 *, fis_tarihi: str = "", fis_tarihi_guncelle: bool = False) -> "TahsilatSonucu":
+        """Faz 5: Maaş Bordrosu (PDF) mahsup fişini doldurur."""
+        p = self.fis_sayfasi_al()
+        self.dialoglar.clear()
+        motor = MaasMotoru(p, self.dialoglar, self.log, durdur, olay, ayar=Ayarlar.yukle())
+        return motor.calistir(
+            satirlar, fis_aciklama, oto_kaydet,
+            fis_tarihi=fis_tarihi, fis_tarihi_guncelle=fis_tarihi_guncelle,
+        )
+
     # ---- Detay hesap / ortak --------------------------------------------
     def detay_hesap_ara(self, *, grup: str = "", aciklama: str = "", kod: str = "",
                         tip: str = ORTAK_TIP) -> list[DetayHesap]:
@@ -2410,6 +2422,321 @@ class TakipMotoru(TahsilatMotoru):
 
 
 # ---------------------------------------------------------------------------
+# FAZ 5 — Maaş Bordrosu (PDF) Mahsup Fişi Otomasyonu
+# ---------------------------------------------------------------------------
+
+_JS_PERSONEL_DETAY_COZ = r"""async (a) => {
+    const hedef = String(a.kod).replace(/^0+/, '') || '0';
+    const izinli = (a.tips && a.tips.length) ? a.tips.map(String).filter(Boolean) : ['1'];
+    // Personel (Tip 1) HER ZAMAN önceliklidir — 000001 Ortak (Tip 4) ile karışmasını önler.
+    const denemeTipGruplari = [];
+    if (izinli.indexOf('1') !== -1 || !a.tips || !a.tips.length) {
+        denemeTipGruplari.push(['1']);
+    }
+    const digerleri = izinli.filter(t => t !== '1');
+    if (digerleri.length) {
+        denemeTipGruplari.push(digerleri);
+    }
+
+    const hazirla = (x, varsTip) => ({
+        ID: String(x.ID),
+        KOD: String(x.KOD || ''),
+        ACIKLAMA: String(x.ACIKLAMA || ''),
+        TIP: String(x.TIP != null ? x.TIP : (varsTip || '1'))
+    });
+
+    const secEnIyi = (liste, varsTip) => {
+        if (!liste || !liste.length) return null;
+        const tam = liste.filter(x => (String(x.KOD || '').replace(/^0+/, '') || '0') === hedef);
+        const havuz = tam.length ? tam : (liste.length === 1 ? liste : []);
+        if (!havuz.length) return null;
+        const pers = havuz.find(x => String(x.TIP != null ? x.TIP : '') === '1');
+        return hazirla(pers || havuz[0], varsTip);
+    };
+
+    const tusAra = (tips) => new Promise((resolve) => {
+        const govde = { hesapKod: String(a.kod), firmaYilId: FirmaYilId, firmaId: FirmaId, tips: tips };
+        jQuery.ajax({
+            type: 'post', url: 'Default.aspx/DetayHesapBulTus',
+            contentType: 'application/json; charset=utf8;',
+            data: jQuery.toJSON ? jQuery.toJSON(govde) : JSON.stringify(govde),
+            dataType: 'json',
+            success: (msg) => resolve((msg && msg.d) ? msg.d : []),
+            error: () => resolve([])
+        });
+    });
+
+    const listeAra = (tip) => new Promise((resolve) => {
+        const v2 = { firmaId: FirmaId, firmaYilId: FirmaYilId, kod: String(a.kod), aciklama: '',
+                     grup: '', tip: tip, sayfa: 1, sayfalamaAdeti: 50 };
+        jQuery.ajax({
+            type: 'post', url: 'Default.aspx/DetayHesapListesi',
+            contentType: 'application/json; charset=utf8;',
+            data: jQuery.toJSON ? jQuery.toJSON(v2) : JSON.stringify(v2),
+            dataType: 'html',
+            success: (htmlStr) => {
+                const re = /DetayHesapSec\(\s*['"]?([^'",)]+)['"]?\s*,\s*\{([^}]+)\}\s*\)/g;
+                let m, adaylar = [];
+                while ((m = re.exec(htmlStr || '')) !== null) {
+                    const obj = m[2];
+                    const al = k => {
+                        const r = new RegExp(k + "\\s*:\\s*['\"]?([^'\",}]+)['\"]?", "i").exec(obj);
+                        return r ? r[1].trim() : '';
+                    };
+                    adaylar.push({ ID: al('ID') || m[1], KOD: al('KOD'), ACIKLAMA: al('ACIKLAMA'), TIP: al('TIP') || tip });
+                }
+                resolve(adaylar);
+            },
+            error: () => resolve([])
+        });
+    });
+
+    for (const grup of denemeTipGruplari) {
+        const bulunan = secEnIyi(await tusAra(grup), grup[0]);
+        if (bulunan) return bulunan;
+        for (const t of grup) {
+            const bulunanL = secEnIyi(await listeAra(t), t);
+            if (bulunanL) return bulunanL;
+        }
+    }
+    throw new Error('Personel detay hesabı (' + a.kod + ') TOKBYS üzerinde bulunamadı.');
+}"""
+
+
+class MaasMotoru(TahsilatMotoru):
+    """
+    Maaş Bordrosu (PDF) mahsup fişi motoru.
+    - Önce katı Borç == Alacak > 0 ve eşleşmeyen kişi kontrolü yapar.
+    - Detay kodu boş olan 770.* satırlarına detay eklemez; dolu satırlarda
+      Personel (TIP=1) öncelikli detay hesabı çözer ve önbelleğe alır.
+    """
+
+    FIS_ADI = "Maaş Bordrosu"
+    FIS_TIPI = "MAAŞ"
+
+    def __init__(self, p, dialoglar: list, log=print, durdur: threading.Event | None = None, olay=None,
+                 ayar: Ayarlar | None = None):
+        super().__init__(p, dialoglar, log, durdur, olay, ayar)
+        self._aktif_satirlar: list = []
+        self._personel_detaylar: dict[str, DetayHesap] = {}
+        self._fis_aciklama: str = "MAAŞ"
+
+    @staticmethod
+    def _dogrula_satirlar(satirlar: list) -> tuple[Decimal, Decimal]:
+        if not satirlar:
+            raise TahsilatHatasi("Yazılacak maaş bordrosu satırı yok.")
+        kurus = Decimal("0.01")
+        sifir = Decimal("0.00")
+        top_borc = sifir
+        top_alacak = sifir
+        for s in satirlar:
+            if getattr(s, "eslesmedi", False):
+                raise TahsilatHatasi(
+                    f"Eşleşmeyen kişi satırı var (#{s.sira}: {getattr(s, 'kisi_adi', '') or s.aciklama}). "
+                    "Önce Personel Listesi'nden kişiyi ekleyin."
+                )
+            b = Decimal(str(s.borc)).quantize(kurus)
+            a = Decimal(str(s.alacak)).quantize(kurus)
+            if b < sifir or a < sifir:
+                raise TahsilatHatasi(f"Satır {s.sira}: tutar negatif olamaz.")
+            if b == sifir and a == sifir:
+                raise TahsilatHatasi(f"Satır {s.sira}: 0,00 TL satır fişe gönderilemez.")
+            if not (s.hesap_no or "").strip():
+                raise TahsilatHatasi(f"Satır {s.sira}: hesap kodu boş.")
+            top_borc = (top_borc + b).quantize(kurus)
+            top_alacak = (top_alacak + a).quantize(kurus)
+        if top_borc <= sifir or top_borc != top_alacak:
+            raise TahsilatHatasi(
+                f"DENGE KİLİDİ: Borç ({tl(top_borc)} TL) ≠ Alacak ({tl(top_alacak)} TL). "
+                "Fiş doldurma iptal edildi."
+            )
+        return top_borc, top_alacak
+
+    def _hesap_kodlari(self) -> list[str]:
+        kodlar: list[str] = []
+        for s in self._aktif_satirlar:
+            if s.hesap_no and s.hesap_no not in kodlar:
+                kodlar.append(s.hesap_no)
+        return kodlar
+
+    def _aciklama_yaz(self, _tarih: str = "") -> str:
+        hedef = (self._fis_aciklama or "MAAŞ").strip()
+        deger = self.p.evaluate(_JS_ACIKLAMA_YAZ, hedef)
+        if deger != hedef:
+            raise TahsilatHatasi(f"#FisAciklamasi yazılamadı (beklenen: {hedef!r}, ekranda: {deger!r})")
+        return hedef
+
+    def _aciklama_dogrula(self, _tarih: str = "", zorunlu_yenile: bool = False) -> str:
+        hedef = (self._fis_aciklama or "MAAŞ").strip()
+        if zorunlu_yenile or self._durum()["aciklama"] != hedef:
+            self._aciklama_yaz()
+        son = self._durum()["aciklama"]
+        if son != hedef:
+            raise TahsilatHatasi(f"#FisAciklamasi doğrulanamadı (beklenen: {hedef!r}, ekranda: {son!r})")
+        return hedef
+
+    def _personel_detay_coz(self, hesap_kodu: str, detay_kodu: str, kisi_adi: str = "") -> DetayHesap:
+        hedef = (detay_kodu or "").strip().lstrip("0") or "0"
+        if hedef in self._personel_detaylar:
+            return self._personel_detaylar[hedef]
+        hk = hesap_rakamlari(hesap_kodu)
+        tips_attr = (self.hesaplar.get(hk, {}).get("DETAYHESAPTIP") or "1").strip()
+        tips = [t for t in tips_attr.split(";") if t] or ["1"]
+        bilgi = self.p.evaluate(
+            _JS_PERSONEL_DETAY_COZ,
+            {"kod": detay_kodu.strip().zfill(6), "tips": tips, "ad": kisi_adi},
+        )
+        self._ajax_bekle()
+        if not bilgi or not bilgi.get("ID"):
+            raise TahsilatHatasi(
+                f"{hesap_kodu} için personel detay hesabı '{detay_kodu}' ({kisi_adi}) bulunamadı."
+            )
+        bulunan_kod = (str(bilgi.get("KOD") or "").lstrip("0") or "0")
+        if bulunan_kod != hedef:
+            raise TahsilatHatasi(
+                f"{hesap_kodu} için beklenen personel kodu '{detay_kodu}', dönen '{bilgi.get('KOD')}'."
+            )
+        dh = DetayHesap(
+            ID=str(bilgi["ID"]),
+            KOD=str(bilgi["KOD"]),
+            ACIKLAMA=str(bilgi.get("ACIKLAMA") or kisi_adi or ""),
+            TIP=str(bilgi.get("TIP") or "1"),
+        )
+        self._personel_detaylar[hedef] = dh
+        self.log(f"Personel detay çözüldü: {dh.KOD} {dh.ACIKLAMA} (Tip {dh.TIP})")
+        return dh
+
+    def _fis_dogrula(self, eski_id: str, toplam: Decimal, bagla: str) -> dict:
+        d = self._durum()
+        if d["islemTuru"] != "Guncelleme" or not d["duzenlenecek"]:
+            raise TahsilatHatasi(f"{bagla}: fiş güncelleme modunda açılmadı (mod={d['islemTuru']}).")
+        if eski_id and d["fisId"] and d["fisId"] != eski_id:
+            raise TahsilatHatasi(f"{bagla}: açılan fiş ({d['fisId']}) az önce kaydedilen fiş ({eski_id}) değil!")
+        if d["borcTop"] != tl(toplam) or d["alacakTop"] != tl(toplam):
+            raise TahsilatHatasi(
+                f"{bagla}: yüklenen fiş toplamı Borç {d['borcTop']} / Alacak {d['alacakTop']}, "
+                f"beklenen {tl(toplam)}."
+            )
+        return d
+
+    def calistir(
+        self,
+        satirlar: list,
+        fis_aciklama: str,
+        oto_kaydet: bool,
+        *,
+        fis_tarihi: str = "",
+        fis_tarihi_guncelle: bool = False,
+    ) -> TahsilatSonucu:
+        s = self.sonuc
+        self._aktif_satirlar = list(satirlar)
+        self._personel_detaylar = {}
+        self._fis_aciklama = (fis_aciklama or "MAAŞ").strip() or "MAAŞ"
+        self._fis_tarihi_guncelle = bool(fis_tarihi_guncelle and fis_tarihi)
+        self._tarih = (fis_tarihi or "").strip()
+        s.toplam_kisi = len(satirlar)
+        yazilan = 0
+        toplam_borc = Decimal("0.00")
+
+        try:
+            top_borc, _top_alacak = self._dogrula_satirlar(satirlar)
+            self._baslangic_kontrolu(self._tarih)
+            if self._fis_tarihi_guncelle:
+                self._tarih_yaz(self._tarih)
+            hedef_acik = self._aciklama_yaz()
+            self._hesaplari_coz()
+            n_sil = self._bos_satirlari_sil()
+            self.log(
+                f"Maaş bordrosu başlangıç: {n_sil} boş satır temizlendi "
+                f"(#FisAciklamasi: {hedef_acik}, {len(satirlar)} satır, {tl(top_borc)} TL)."
+            )
+
+            for sat in satirlar:
+                self._dur_kontrol()
+                dh = (
+                    self._personel_detay_coz(sat.hesap_no, sat.detay_kod, getattr(sat, "kisi_adi", ""))
+                    if (sat.detay_kod or "").strip()
+                    else None
+                )
+                self._satir_ekle(sat.hesap_no, sat.aciklama, sat.borc, sat.alacak, dh)
+                yazilan += 1
+                toplam_borc += sat.borc
+                s.yazilan = yazilan
+                s.yazilan_toplam = toplam_borc
+                self.olay("maas_durum", sat.sira, "Yazıldı", "ok")
+
+            self._dur_kontrol()
+            d = self._bakiye_dogrula(top_borc, "Son sağlama")
+            son_acik = self._aciklama_dogrula(zorunlu_yenile=True)
+            self.log(
+                f"Maaş son sağlama TAMAM: Borç {d['borcTop']} = Alacak {d['alacakTop']}, "
+                f"bakiye 0,00 (#FisAciklamasi: {son_acik})."
+            )
+
+            if oto_kaydet:
+                eski_id = self._durum()["fisId"]
+                self.log("Otomatik Kaydet açık: Kaydet() çağrılıyor...")
+                d_son = self._kaydet("Son kayıt")
+                s.kaydedildi = True
+                if getattr(self.ayar, "oto_sablon_kaydet", False):
+                    self.log("Otomatik Şablon Kaydet açık: kaydedilen fiş örnek şablon olarak kaydediliyor...")
+                    try:
+                        if d_son["islemTuru"] == "Yeni":
+                            self._onceki_fisi_ac(eski_id)
+                        else:
+                            self.p.wait_for_timeout(300)
+                        self._sablon_olarak_kaydet(son_acik)
+                        s.sablon_kaydedildi = True
+                        s.sablon_adi = son_acik
+                        self.log(f"Örnek şablon oluşturuldu: '{son_acik}'.")
+                        aktif_fis_id = self._durum().get("fisId") or eski_id
+                        self._fis_sil(aktif_fis_id)
+                        s.fis_silindi = True
+                        self.log(f"Şablon oluşturulduktan sonra fiş silindi ({aktif_fis_id}).")
+                        self._yeni_fis_ac()
+                    except Exception as e_sablon:
+                        if s.sablon_kaydedildi and not s.fis_silindi:
+                            uyari = f"Şablon oluşturuldu ancak kaydedilen fiş silinemedi: {e_sablon}"
+                        else:
+                            uyari = f"Fiş kaydedildi ancak örnek şablon oluşturulamadı: {e_sablon}"
+                        s.uyarilar.append(uyari)
+                        self.log("UYARI: " + uyari)
+                ek_sablon = (
+                    f" ve '{s.sablon_adi}' örnek şablonu oluşturularak fiş silindi"
+                    if (s.sablon_kaydedildi and s.fis_silindi)
+                    else (f" ve '{s.sablon_adi}' örnek şablonu oluşturuldu" if s.sablon_kaydedildi else "")
+                )
+                s.mesaj = (
+                    f"Maaş bordrosu fişi dolduruldu, KAYDEDİLDİ{ek_sablon} "
+                    f"({yazilan} satır, {tl(top_borc)} TL)."
+                )
+            else:
+                s.mesaj = (
+                    f"Maaş bordrosu fişi eksiksiz dolduruldu ve bakiye 0,00 "
+                    f"({yazilan} satır, {tl(top_borc)} TL). "
+                    "Ekrandan kontrol edip Kaydet'e basabilirsiniz."
+                )
+            return s
+        except IslemDurduruldu:
+            s.durduruldu = True
+            s.mesaj = (
+                f"⛔ Acil durdurma: {yazilan}/{len(satirlar)} satır yazıldı. "
+                "Fiş ekranda KAYDEDİLMEDEN duruyor; kontrol edin."
+            )
+            return s
+        except TahsilatHatasi as e:
+            raise TahsilatHatasi(
+                f"{e}\n\nİlerleme: {yazilan}/{len(satirlar)} satır yazıldı."
+            ) from e
+        except Exception as e:  # noqa: BLE001
+            self.log(f"Beklenmeyen hata detayı: {type(e).__name__}: {e}")
+            raise TahsilatHatasi(
+                f"Maaş fişi yazılırken beklenmeyen bir sorun oluştu.\n\n"
+                f"İlerleme: {yazilan}/{len(satirlar)} satır yazıldı."
+            ) from e
+
+
+# ---------------------------------------------------------------------------
 # Arka plan işçisi (Tkinter <-> Playwright köprüsü)
 # ---------------------------------------------------------------------------
 
@@ -2539,6 +2866,29 @@ class TarayiciIscisi(threading.Thread):
             fis_tarihi_guncelle=fis_tarihi_guncelle, manuel_siralar=manuel_siralar,
         )
         self._olay("th_sonuc", sonuc)
+
+    def _k_maas(
+        self,
+        satirlar: list,
+        fis_aciklama: str,
+        oto_kaydet: bool,
+        fis_tarihi: str = "",
+        fis_tarihi_guncelle: bool = False,
+    ) -> None:
+        """Faz 5: Maaş Bordrosu (PDF) mahsup fişini doldur."""
+        if not self.tarayici.baglanti_canli_tut():
+            raise TarayiciHatasi(TARAYICI_KAPALI_MESAJI)
+        self.tarayici.fis_sayfasi_al()
+        self._olay(
+            "log",
+            f"Maaş Bordrosu başladı: {len(satirlar)} satır, açıklama='{fis_aciklama}', "
+            f"Otomatik Kaydet={'AÇIK' if oto_kaydet else 'KAPALI (güvenli test modu)'}",
+        )
+        sonuc = self.tarayici.maas_yaz(
+            satirlar, fis_aciklama, oto_kaydet, self.durdur, self._olay,
+            fis_tarihi=fis_tarihi, fis_tarihi_guncelle=fis_tarihi_guncelle,
+        )
+        self._olay("maas_sonuc", sonuc)
 
     def _k_aday_ara(self, sorgu: str) -> None:
         """BULUNAMADI / KONTROL ET satırlarında elle ortak seçmek için TOKBYS canlı araması."""
