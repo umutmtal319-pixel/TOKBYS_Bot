@@ -2877,7 +2877,10 @@ class TarayiciIscisi(threading.Thread):
     ) -> None:
         """Faz 5: Maaş Bordrosu (PDF) mahsup fişini doldur."""
         if not self.tarayici.baglanti_canli_tut():
-            raise TarayiciHatasi(TARAYICI_KAPALI_MESAJI)
+            if cdp_bilgisi() is not None:
+                self._k_baglan(yenile=False)
+            if not self.tarayici.baglanti_canli_tut():
+                raise TarayiciHatasi(TARAYICI_KAPALI_MESAJI)
         self.tarayici.fis_sayfasi_al()
         self._olay(
             "log",
