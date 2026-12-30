@@ -14,6 +14,7 @@ import queue
 import re
 import sys
 import threading
+import time
 import tkinter as tk
 import warnings
 from datetime import date, datetime
@@ -917,6 +918,89 @@ def _merkez_konumla(pen: tk.Misc, parent: tk.Misc | None, gen: int, yuk: int) ->
     pen.geometry(f"{gen}x{yuk}+{(sw - gen) // 2}+{(sh - yuk) // 2}")
 
 
+class _Tooltip:
+    """Fareyle üzerine gelindiğinde kısa, temaya uyumlu Türkçe açıklama balonu gösterir."""
+
+    def __init__(self, widget: tk.Misc, metin: str, gecikme_ms: int = 320):
+        self.widget = widget
+        self.metin = metin
+        self.gecikme_ms = gecikme_ms
+        self._aid: str | None = None
+        self._pen: tk.Toplevel | None = None
+        for hedef in self._hedefler(widget):
+            hedef.bind("<Enter>", self._planla, add="+")
+            hedef.bind("<Leave>", self._gizle, add="+")
+            hedef.bind("<ButtonPress>", self._gizle, add="+")
+            hedef.bind("<Destroy>", self._gizle, add="+")
+
+    @staticmethod
+    def _hedefler(w: tk.Misc) -> list[tk.Misc]:
+        hedefler = [w]
+        for attr in ("_canvas", "_text_label", "_image_label"):
+            alt = getattr(w, attr, None)
+            if alt is not None and alt not in hedefler:
+                hedefler.append(alt)
+        return hedefler
+
+    def _planla(self, _evt=None) -> None:
+        self._iptal()
+        try:
+            self._aid = self.widget.after(self.gecikme_ms, self._goster)
+        except Exception:
+            self._aid = None
+
+    def _iptal(self) -> None:
+        if self._aid is not None:
+            try:
+                self.widget.after_cancel(self._aid)
+            except Exception:
+                pass
+            self._aid = None
+
+    def _goster(self) -> None:
+        self._aid = None
+        if self._pen is not None or not self.metin:
+            return
+        try:
+            if not self.widget.winfo_exists():
+                return
+            x = self.widget.winfo_rootx() + 12
+            y = self.widget.winfo_rooty() + self.widget.winfo_height() + 6
+            pen = tk.Toplevel(self.widget)
+            pen.overrideredirect(True)
+            try:
+                pen.attributes("-topmost", True)
+            except Exception:
+                pass
+            arka = _renk_sec(RENK["toast_bg"])
+            yazi = _renk_sec(RENK["toast_yazi"])
+            lbl = tk.Label(
+                pen, text=self.metin, justify="left", wraplength=280,
+                background=arka, foreground=yazi, relief="flat",
+                font=("Segoe UI", 9), padx=10, pady=6,
+            )
+            lbl.pack()
+            pen.update_idletasks()
+            sw = pen.winfo_screenwidth()
+            pw = pen.winfo_reqwidth()
+            if x + pw > sw - 12:
+                x = max(12, sw - pw - 12)
+            pen.geometry(f"+{x}+{y}")
+            self._pen = pen
+        except Exception:
+            self._pen = None
+
+    def _gizle(self, _evt=None) -> None:
+        self._iptal()
+        if self._pen is not None:
+            try:
+                if self._pen.winfo_exists():
+                    self._pen.destroy()
+            except Exception:
+                pass
+            self._pen = None
+
+
 # ---- Modern Özel Mesaj Kutusu (tkinter.messagebox yerine) ----
 
 class OzelMesajKutusu(ctk.CTkToplevel):
@@ -1209,6 +1293,10 @@ class Uygulama(ctk.CTk):
         self._maas_durum_cb = None                     # Maaş bordrosu penceresi satır durum callback'i
         self._maas_sonuc_cb = None                     # Maaş bordrosu penceresi sonuç/kilit callback'i
         self._maas_pen = None                          # Açık Maaş bordrosu penceresi referansı
+        self._maas_hazir_mi: bool = False              # Açık Maaş penceresinde dengeli bordro hazır mı
+        self._ana_sayfa_gorunumu: bool = False         # True ise liste yüklü olsa bile 4 kartlı ekran görünür
+        self._acik_pencereler: dict[str, ctk.CTkToplevel] = {}  # Tek-örnek modal pencereler
+        self._dosya_seciliyor: bool = False            # Dosya seçici çift açılış kilidi
         self._son_atlanan_kayitlar: list[str] = []     # Başlamadan atlanan uyuşmaz/eksik kayıtlar
         self._kagit_toplam_son = ""
         self._aktif_islem: tuple[str, str] | None = None
@@ -1255,6 +1343,22 @@ class Uygulama(ctk.CTk):
         self._anim_ids["guncelleme"] = self.after(600, self._guncelleme_kontrol_baslat)
         if not kayitli_ayar.rehber_gosterildi and "unittest" not in sys.modules:
             self._anim_ids["rehber"] = self.after(450, self._ilk_acilis_rehberi)
+
+    def _pencere_one_getir_varsa(self, anahtar: str) -> bool:
+        """Aynı modal pencere zaten açıksa ikinciyi açmadan öne getirir."""
+        p = self._acik_pencereler.get(anahtar)
+        if p is None:
+            return False
+        try:
+            if p.winfo_exists():
+                p.deiconify()
+                p.lift()
+                p.focus_force()
+                return True
+        except Exception:
+            pass
+        self._acik_pencereler.pop(anahtar, None)
+        return False
 
     def _modal_one_getir(self, _evt=None) -> None:
         """Windows'ta açık modal pencere ana pencerenin arkasında kalıp tıklamayı kilitlemesin."""
@@ -1451,48 +1555,57 @@ class Uygulama(ctk.CTk):
         )
         self._lbl_logo = None
 
-        # 1) Veri Girişi
-        self._bolum_basligi(yan, "VERİ GİRİŞİ", ust_bosluk=4)
-        self.btn_txt = _dugme(yan, "Halkbank .txt Yükle", self._halkbank_yukle, "ana",
+        # 1) Veri Yükle
+        self._bolum_basligi(yan, "1. VERİ YÜKLE", ust_bosluk=5)
+        self.btn_txt = _dugme(yan, "Tahsilat (Halkbank .txt)", self._halkbank_yukle, "ana",
                               image=self._ikonlar.get("dosya"), compound="left", height=30)
         self.btn_txt.pack(fill="x", padx=16, pady=(0, 3))
-        self.btn_havuz = _dugme(yan, "Gün Havuzu", self._gun_havuzu_penceresi, "ikincil",
+        _Tooltip(self.btn_txt, "Halkbank günlük .txt raporundan otomatik Tahsilat (TH) fişi hazırlar.")
+        self.btn_havuz = _dugme(yan, "Kayıtlı Günler", self._gun_havuzu_penceresi, "ikincil",
                                 image=self._ikonlar.get("havuz"), compound="left", height=30)
         self.btn_havuz.pack(fill="x", padx=16, pady=(0, 3))
-        self.btn_manuel = _dugme(yan, "Elle Liste Gir (TH / KOM)", self._manuel_liste, "ikincil",
+        _Tooltip(self.btn_havuz, "Önceden toplu yüklenmiş Halkbank Tahsilat (.txt) günlerini seçip sırayla fişe aktarmanızı sağlar.")
+        self.btn_manuel = _dugme(yan, "KOM • Takip / Elle Gir", self._manuel_liste, "ikincil",
                                  image=self._ikonlar.get("liste"), compound="left", height=30)
         self.btn_manuel.pack(fill="x", padx=16, pady=(0, 3))
+        _Tooltip(self.btn_manuel, "Komisyon (KOM), Normal Takip (TAKİP), Takip Tahsilatı (TK.TH.) veya elle liste yapıştırıp fiş hazırlar.")
         self.btn_maas = _dugme(yan, "Maaş Bordrosu (PDF)", self._maas_bordrosu_penceresi, "ikincil",
                                image=self._ikonlar.get("dosya"), compound="left", height=30)
-        self.btn_maas.pack(fill="x", padx=16, pady=(0, 2))
+        self.btn_maas.pack(fill="x", padx=16, pady=(0, 3))
+        _Tooltip(self.btn_maas, "13 kişilik dijital Maaş Bordrosu PDF dosyasından dengeli Maaş Mahsup Fişi oluşturur.")
         self._havuz_butonu_guncelle()
 
-        # 2) Tarayıcı
-        self._bolum_basligi(yan, "TARAYICI", ust_bosluk=4)
+        # 2) TOKBYS Bağlantısı (iki ayrı buton: sıfırdan aç + bağlan/yenile)
+        self._bolum_basligi(yan, "2. TOKBYS BAĞLANTISI", ust_bosluk=5)
         self.btn_tarayici_ac = _dugme(
             yan, "Tarayıcıyı Aç", self._tarayici_ac, "ikincil",
             image=self._ikonlar.get("tarayici"), compound="left", height=30,
         )
         self.btn_tarayici_ac.pack(fill="x", padx=16, pady=(0, 3))
+        _Tooltip(self.btn_tarayici_ac, "Chrome'u TOKBYS oturumuyla (9222) sıfırdan açar veya öne getirir.")
         self.btn_baglan = _dugme(
             yan, "Tarayıcıya Bağlan", self._baglan, "ikincil",
-            image=self._ikonlar.get("baglan"), compound="left", height=30,
+            image=self._ikonlar.get("baglan"), compound="left", height=30, font_weight="bold",
         )
         self.btn_baglan.pack(fill="x", padx=16, pady=(0, 2))
+        _Tooltip(self.btn_baglan, "Açık TOKBYS tarayıcısına ve Fiş İşlemleri ekranına bağlanır / bağlantıyı yeniler.")
 
-        # 3) Fiş İşlemleri
-        self._bolum_basligi(yan, "FİŞ İŞLEMLERİ", ust_bosluk=4)
+        # 3) Fişe İşle
+        self._bolum_basligi(yan, "3. FİŞE İŞLE", ust_bosluk=5)
         self.btn_eslestir = _dugme(
             yan, "Ortakları Eşleştir", self._eslestir, "ikincil",
             image=self._ikonlar.get("eslestir"), compound="left", height=30, font_weight="bold",
         )
         self.btn_eslestir.pack(fill="x", padx=16, pady=(0, 3))
-        self.btn_th = _dugme(yan, "Tahsilat (TH) Başlat", self._th_baslat, "baslat",
-                             image=self._ikonlar.get("baslat"), compound="left", height=30)
-        self.btn_th.pack(fill="x", padx=16, pady=(0, 3))
-        self.btn_kom = _dugme(yan, "Komisyon (KOM) Başlat", self._kom_baslat, "baslat",
-                              image=self._ikonlar.get("baslat"), compound="left", height=30)
-        self.btn_kom.pack(fill="x", padx=16, pady=(0, 5))
+        _Tooltip(
+            self.btn_eslestir,
+            "Listedeki üye kodlarını ve isimlerini TOKBYS'deki 6 haneli ortak numaralarıyla eşleştirir. (Önce veri yükleyin.)",
+        )
+        self.btn_baslat = _dugme(
+            yan, "Önce Veri Yükleyin", self._aktif_islem_baslat, "ikincil",
+            image=self._ikonlar.get("baslat"), compound="left", height=34, font_weight="bold",
+        )
+        self.btn_baslat.pack(fill="x", padx=16, pady=(0, 5))
         ctk.CTkSwitch(
             yan,
             text="Sonunda Otomatik Kaydet",
@@ -1504,10 +1617,12 @@ class Uygulama(ctk.CTk):
             button_color=("#FFFFFF", "#E2E8F0"),
             button_hover_color=("#F8FAFC", "#CBD5E1"),
             fg_color=("#DCE2EC", "#323948"),
-        ).pack(anchor="w", padx=16, pady=(0, 6))
-        _dugme(yan, "Acil Durdur", self._acil_durdur, "tehlike",
-               image=self._ikonlar.get("durdur"), compound="left", height=30, font_weight="bold").pack(
-            fill="x", padx=16, pady=(0, 2))
+        ).pack(anchor="w", padx=16, pady=(0, 5))
+        self.btn_durdur = _dugme(
+            yan, "Acil Durdur", self._acil_durdur, "tehlike",
+            image=self._ikonlar.get("durdur"), compound="left", height=30, font_weight="bold",
+        )
+        self.btn_durdur.pack(fill="x", padx=16, pady=(0, 2))
 
         # Sol menü altı: Ayarlar ve Yardım / Güncelleme (her çözünürlükte tam görünür)
         alt_menu = ctk.CTkFrame(yan, fg_color="transparent")
@@ -1571,18 +1686,32 @@ class Uygulama(ctk.CTk):
         sag.pack(side="right")
 
         self.baglanti_rozet = ctk.CTkFrame(
-            sag, fg_color=RENK["rozet_bg"], corner_radius=16, height=30, border_width=0,
+            sag, fg_color=RENK["rozet_bg"], corner_radius=16, height=30, border_width=0, cursor="hand2",
         )
         self.baglanti_rozet.pack(side="right")
         self.lbl_baglanti_nokta = ctk.CTkLabel(
-            self.baglanti_rozet, text="●", font=_f(10), text_color=RENK["soluk"], width=14,
+            self.baglanti_rozet, text="●", font=_f(10), text_color=RENK["soluk"], width=14, cursor="hand2",
         )
         self.lbl_baglanti_nokta.pack(side="left", padx=(12, 4), pady=3)
         self.lbl_baglanti = ctk.CTkLabel(
             self.baglanti_rozet, textvariable=self.baglanti_yazi,
-            text_color=RENK["soluk"], font=_f(11, "bold"),
+            text_color=RENK["soluk"], font=_f(11, "bold"), cursor="hand2",
         )
         self.lbl_baglanti.pack(side="left", padx=(0, 14), pady=3)
+        son_rozet_tik = [0.0]
+
+        def _baglanti_rozet_tikla(_e=None):
+            simdi = time.monotonic()
+            if self.mesgul or (simdi - son_rozet_tik[0]) < 0.35:
+                return "break"
+            son_rozet_tik[0] = simdi
+            self._baglan()
+            return "break"
+
+        for _w_rozet in (self.baglanti_rozet, self.lbl_baglanti_nokta, self.lbl_baglanti):
+            _w_rozet.bind("<Button-1>", _baglanti_rozet_tikla)
+            _w_rozet.configure(cursor="hand2")
+        _Tooltip(self.baglanti_rozet, "TOKBYS'i açmak veya açık Fiş İşlemleri ekranına bağlanmak için tıklayın.")
         self.baglanti_yazi.trace_add("write", self._baglanti_rengi)
 
         self.btn_guncelle = _dugme(
@@ -1603,6 +1732,10 @@ class Uygulama(ctk.CTk):
             fg_color=RENK["rozet_bg"], padx=10, pady=2, anchor="e",
         )
         self.lbl_coklu_mod.pack(side="right", padx=(0, 8))
+        _Tooltip(
+            self.lbl_coklu_mod,
+            "Aynı üyeye aynı fişte birden fazla dekont/tutar eklenmesine ve farklı tarihlerin tek fişte birleştirilmesine izin verir.",
+        )
         self._coklu_dekont_goster()
 
         self.btn_tur = _dugme(
@@ -1618,10 +1751,10 @@ class Uygulama(ctk.CTk):
         )
         self.lbl_son_islem.pack(side="left", fill="x", expand=True, padx=(0, 10))
 
-        # 2) Ferah Metrik (KPI) Şeridi
-        ozet_serit = self._kart(ana)
-        ozet_serit.grid(row=1, column=0, sticky="ew", pady=(10, 10))
-        ozet_ic = ctk.CTkFrame(ozet_serit, fg_color="transparent")
+        # 2) Ferah Metrik (KPI) Şeridi (yalnızca çalışma ekranında görünür)
+        self.ozet_serit = self._kart(ana)
+        self.ozet_serit.grid(row=1, column=0, sticky="ew", pady=(10, 10))
+        ozet_ic = ctk.CTkFrame(self.ozet_serit, fg_color="transparent")
         ozet_ic.pack(fill="x", padx=18, pady=2)
 
         self.lbl_kayit, _ = self._ozet_hucre(ozet_ic, "Kayıt", "—")
@@ -1638,24 +1771,37 @@ class Uygulama(ctk.CTk):
         )
         self.lbl_saglama.pack(side="right", padx=(8, 0))
 
-        # 3) Ana Tablo Kartı
+        # 3) Ana Tablo Kartı (yalnızca çalışma ekranında görünür)
         kart = self._kart(ana)
+        self.tablo_kart = kart
         kart.grid(row=2, column=0, sticky="nsew")
         kart.grid_columnconfigure(0, weight=1)
         kart.grid_rowconfigure(3, weight=1)
 
         ust = ctk.CTkFrame(kart, fg_color="transparent")
         ust.grid(row=0, column=0, sticky="ew", padx=18, pady=(12, 8))
+        self.btn_ana_sayfa = _dugme(
+            ust, "← Ana Sayfa", self._ana_sayfaya_don, "hayalet",
+            width=106, height=30, font_size=11,
+        )
+        self.btn_ana_sayfa.pack(side="left", padx=(0, 8))
         ctk.CTkLabel(ust, text="Kayıtlar", font=_f(14, "bold"), text_color=RENK["yazi"]).pack(side="left")
 
-        ent_ara = _girdi_kutusu(
+        self.ent_ara = _girdi_kutusu(
             ust, textvariable=self.ara_var, width=155, height=30, font=_f(11),
             placeholder_text="İsim / kod bul (Enter)",
         )
-        ent_ara.pack(side="left", padx=(14, 6))
-        ent_ara.bind("<Return>", lambda _e: self._kayit_bul())
-        ent_ara.bind("<KP_Enter>", lambda _e: self._kayit_bul())
-        _dugme(ust, "Bul", self._kayit_bul, "ikincil", width=58, height=30, font_size=11).pack(side="left")
+        self.ent_ara.pack(side="left", padx=(14, 6))
+        self.ent_ara.bind("<Return>", lambda _e: self._kayit_bul())
+        self.ent_ara.bind("<KP_Enter>", lambda _e: self._kayit_bul())
+        self.btn_bul = _dugme(ust, "Bul", self._kayit_bul, "ikincil", width=58, height=30, font_size=11)
+        self.btn_bul.pack(side="left")
+
+        self.btn_mod_gecis = _dugme(
+            ust, "Mod: KOM ⇄ TH", self._elle_mod_degistir, "ikincil",
+            width=128, height=30, font_size=11,
+        )
+        _Tooltip(self.btn_mod_gecis, "Elle girilen listede Tahsilat (TH) ve Komisyon (KOM) modu arasında hızlıca geçiş yapar.")
 
         self.btn_liste_temizle = _dugme(ust, "Listeyi Temizle", self._ekrani_temizle, "tehlike",
                                         width=134, height=30, font_size=11)
@@ -1728,16 +1874,17 @@ class Uygulama(ctk.CTk):
         tf = ctk.CTkFrame(kart, fg_color="transparent")
         tf.grid(row=3, column=0, sticky="nsew", padx=16)
         kolonlar = (("sec", "☐", 36, "center"),
-                    ("sira", "Sıra", 44, "center"), ("must", "Müşteri No", 84, "center"),
+                    ("sira", "Sıra", 46, "center"), ("must", "Müşteri No", 108, "center"),
                     ("ad", "Ad Soyad", 150, "w"), ("kp", "KP No", 80, "center"),
-                    ("tutar", "Tutar", 96, "e"), ("ortak", "Bulunan Ortak Kodu", 140, "w"),
+                    ("tutar", "Tutar", 96, "e"), ("ortak", "Bulunan Ortak Kodu", 145, "w"),
                     ("durum", "Durum", 120, "w"))
         self.tablo = ttk.Treeview(
             tf, columns=[c[0] for c in kolonlar], show="headings", selectmode="extended", height=6
         )
         for anahtar, b, gen, hiza in kolonlar:
             self.tablo.heading(anahtar, text=b)
-            self.tablo.column(anahtar, width=gen, anchor=hiza, stretch=anahtar in ("ad", "ortak", "durum"))
+            min_w = 100 if anahtar == "must" else (40 if anahtar in ("sec", "sira") else 60)
+            self.tablo.column(anahtar, width=gen, minwidth=min_w, anchor=hiza, stretch=anahtar in ("ad", "ortak", "durum"))
         self._tablo_etiketlerini_guncelle()
         kaydir = ctk.CTkScrollbar(
             tf, orientation="vertical", command=self.tablo.yview,
@@ -1753,35 +1900,165 @@ class Uygulama(ctk.CTk):
         self.tablo.bind("<Control-a>", lambda _e: (self._tumunu_sec(), "break")[1])
         self.tablo.bind("<Delete>", lambda _e: self._secilileri_sil())
 
-        # Boş durum yönlendirme katmanı (liste boşken tablo üzerinde Nemrut gün batımı kartı)
-        self.bos_durum_cerceve = ctk.CTkFrame(tf, fg_color="transparent", corner_radius=0)
-        if self._nemrut_bos_img is not None:
-            self._bos_canvas = tk.Canvas(
-                self.bos_durum_cerceve, width=640, height=184,
-                bg=_renk_sec(RENK["kart"]), bd=0, highlightthickness=0,
+        # 2B) Gerçek 4 Kartlı Açılış Ekranı (liste boşken veya "← Ana Sayfa" basılınca tüm sağ alanı kaplar)
+        self.ana_sayfa_cerceve = ctk.CTkFrame(ana, fg_color="transparent")
+        as_ust = ctk.CTkFrame(self.ana_sayfa_cerceve, fg_color="transparent")
+        as_ust.pack(fill="x", padx=2, pady=(4, 12))
+        as_sol = ctk.CTkFrame(as_ust, fg_color="transparent")
+        as_sol.pack(side="left")
+        ctk.CTkLabel(
+            as_sol, text="Ne yapmak istersiniz?", font=_f(16, "bold"),
+            text_color=RENK["yazi"], anchor="w",
+        ).pack(anchor="w")
+        ctk.CTkLabel(
+            as_sol, text="Başlamak için aşağıdan bir işlem kartına tıklayın.",
+            font=_f(11), text_color=RENK["soluk"], anchor="w",
+        ).pack(anchor="w", pady=(1, 0))
+        self.btn_listeye_don = _dugme(
+            as_ust, "Listeye Dön →", self._listeye_don, "ikincil",
+            width=132, height=32, font_size=11,
+        )
+
+        grid_4 = ctk.CTkFrame(self.ana_sayfa_cerceve, fg_color="transparent")
+        grid_4.pack(fill="both", expand=True)
+        grid_4.grid_columnconfigure(0, weight=1, uniform="kart4")
+        grid_4.grid_columnconfigure(1, weight=1, uniform="kart4")
+        grid_4.grid_rowconfigure(0, weight=1, uniform="kart4r")
+        grid_4.grid_rowconfigure(1, weight=1, uniform="kart4r")
+
+        self.kart_havuz_baslik_var = tk.StringVar(value="Kayıtlı Günler")
+
+        def _islem_karti(
+            satir: int,
+            sutun: int,
+            ikon_sembol: str,
+            ikon_bg,
+            ikon_fg,
+            vurgu_kenar,
+            etiket: str,
+            baslik: str | tk.StringVar,
+            aciklama: str,
+            komut,
+        ) -> ctk.CTkFrame:
+            k_frame = ctk.CTkFrame(
+                grid_4, fg_color=RENK["kart"], corner_radius=14,
+                border_width=1, border_color=RENK["kenar"], cursor="hand2",
             )
-            self._bos_canvas.pack()
-            self._bos_canvas.create_image(0, 0, image=self._nemrut_bos_img, anchor="nw")
-            self._bos_canvas.create_text(
-                28, 72, text="Henüz işlem listesi yüklenmedi", anchor="w",
-                fill="#FFFFFF", font=("Segoe UI", 16, "bold"),
+            pad_sag = (0, 8) if sutun == 0 else (8, 0)
+            pad_alt = (0, 8) if satir == 0 else (8, 0)
+            k_frame.grid(row=satir, column=sutun, sticky="nsew", padx=pad_sag, pady=pad_alt)
+
+            ic = ctk.CTkFrame(k_frame, fg_color="transparent", cursor="hand2")
+            ic.pack(fill="both", expand=True, padx=22, pady=20)
+
+            ust_k = ctk.CTkFrame(ic, fg_color="transparent", cursor="hand2")
+            ust_k.pack(fill="x", anchor="w")
+            rozet = ctk.CTkFrame(
+                ust_k, fg_color=ikon_bg, corner_radius=12, width=48, height=48, cursor="hand2",
             )
-            self._bos_canvas.create_text(
-                28, 116,
-                text="Sol menüden Halkbank .txt raporu yükleyin\nveya Elle Liste (TH / KOM) oluşturun.",
-                anchor="w", fill="#E2E8F0", font=("Segoe UI", 12),
+            rozet.pack_propagate(False)
+            rozet.pack(side="left")
+            lbl_ik = ctk.CTkLabel(
+                rozet, text=ikon_sembol, font=("Segoe UI Emoji", 20),
+                text_color=ikon_fg, cursor="hand2",
             )
-        else:
-            ctk.CTkLabel(
-                self.bos_durum_cerceve, text="Henüz işlem listesi yüklenmedi",
-                font=_f(14, "bold"), text_color=RENK["yazi"],
-            ).pack(pady=(8, 4))
-            ctk.CTkLabel(
-                self.bos_durum_cerceve,
-                text="Sol menüden Halkbank .txt raporu yükleyin veya Komisyon listesi oluşturun.",
-                font=_f(12), text_color=RENK["soluk"],
-            ).pack(pady=(0, 8))
-        self._bos_durum_guncelle()
+            lbl_ik.pack(expand=True)
+            lbl_et = ctk.CTkLabel(
+                ust_k, text=etiket, font=_f(9, "bold"),
+                fg_color=ikon_bg, text_color=ikon_fg,
+                corner_radius=8, padx=9, pady=3, cursor="hand2",
+            )
+            lbl_et.pack(side="left", padx=(10, 0))
+            lbl_ok = ctk.CTkLabel(
+                ust_k, text="→", font=_f(18, "bold"), text_color=RENK["soluk"], cursor="hand2",
+            )
+            lbl_ok.pack(side="right", pady=6)
+
+            lbl_b = ctk.CTkLabel(
+                ic,
+                text=baslik if isinstance(baslik, str) else "",
+                textvariable=baslik if isinstance(baslik, tk.StringVar) else None,
+                font=_f(14, "bold"), text_color=RENK["yazi"], anchor="w", cursor="hand2",
+            )
+            lbl_b.pack(fill="x", anchor="w", pady=(16, 4))
+
+            lbl_a = ctk.CTkLabel(
+                ic, text=aciklama, font=_f(11), text_color=RENK["soluk"],
+                anchor="w", justify="left", wraplength=340, cursor="hand2",
+            )
+            lbl_a.pack(fill="x", anchor="w")
+
+            hedefler = [k_frame, ic, ust_k, rozet, lbl_ik, lbl_et, lbl_ok, lbl_b, lbl_a]
+            hover_arka = ("#F8FAFC", "#202633")
+
+            def _hover_ac(_e=None) -> None:
+                if not k_frame.winfo_exists():
+                    return
+                k_frame.configure(border_color=vurgu_kenar, border_width=2, fg_color=hover_arka)
+                lbl_ok.configure(text_color=ikon_fg)
+
+            def _hover_kapat(_e=None) -> None:
+                if not k_frame.winfo_exists():
+                    return
+                try:
+                    px, py = k_frame.winfo_pointerxy()
+                    kx, ky = k_frame.winfo_rootx(), k_frame.winfo_rooty()
+                    if kx <= px <= kx + k_frame.winfo_width() and ky <= py <= ky + k_frame.winfo_height():
+                        return
+                except Exception:
+                    pass
+                k_frame.configure(border_color=RENK["kenar"], border_width=1, fg_color=RENK["kart"])
+                lbl_ok.configure(text_color=RENK["soluk"])
+
+            son_tik = [0.0]
+
+            def _tikla(_e=None):
+                simdi = time.monotonic()
+                if self.mesgul or (simdi - son_tik[0]) < 0.35:
+                    return "break"
+                son_tik[0] = simdi
+                komut()
+                return "break"
+
+            for w in hedefler:
+                w.bind("<Enter>", _hover_ac, add="+")
+                w.bind("<Leave>", _hover_kapat, add="+")
+                w.bind("<Button-1>", _tikla)
+            return k_frame
+
+        self.kart_txt = _islem_karti(
+            0, 0, "📄",
+            ("#DBEAFE", "#1E3A8A"), ("#1D4ED8", "#93C5FD"), ("#2563EB", "#60A5FA"),
+            "TAHSİLAT (TH)",
+            "Halkbank Tahsilat (.txt Yükle)",
+            "Günlük Halkbank .txt raporundan otomatik Tahsilat (TH) fişi hazırlar.",
+            self._halkbank_yukle,
+        )
+        self.kart_manuel = _islem_karti(
+            0, 1, "📋",
+            ("#D1FAE5", "#14532D"), ("#0F766E", "#34D399"), ("#0D9488", "#34D399"),
+            "KOM • TAKİP",
+            "Komisyon & Takip (Liste Yapıştır)",
+            "Ekstre çıktısını yapıştırarak veya elle girerek Komisyon, Takip ve Takip Tahsilatı fişi hazırlar.",
+            self._manuel_liste,
+        )
+        self.kart_maas = _islem_karti(
+            1, 0, "📑",
+            ("#E0E7FF", "#312E81"), ("#4338CA", "#A5B4FC"), ("#4F46E5", "#818CF8"),
+            "MAAŞ FİŞİ",
+            "Maaş Bordrosu (PDF)",
+            "13 kişilik dijital Maaş Bordrosu PDF dosyasından dengeli Mahsup Fişi oluşturur.",
+            self._maas_bordrosu_penceresi,
+        )
+        self.kart_havuz = _islem_karti(
+            1, 1, "📅",
+            ("#FEF3C7", "#78350F"), ("#B45309", "#FBBF24"), ("#D97706", "#FBBF24"),
+            "TAHSİLAT ARŞİVİ",
+            self.kart_havuz_baslik_var,
+            "Önceden toplu yüklediğiniz Halkbank Tahsilat günlerinden seçip devam edin.",
+            self._gun_havuzu_penceresi,
+        )
+        self._havuz_butonu_guncelle()
 
         # İlerleme çubuğu
         alt = ctk.CTkFrame(kart, fg_color="transparent")
@@ -1817,14 +2094,40 @@ class Uygulama(ctk.CTk):
             text_color=RENK["alt_yazi"], corner_radius=8, border_width=1, border_color=RENK["kenar"]
         )
         self.log_kutu.configure(state="disabled")
+        self._bos_durum_guncelle()
+
+    def _ana_sayfaya_don(self) -> None:
+        self._ana_sayfa_gorunumu = True
+        self._bos_durum_guncelle()
+
+    def _listeye_don(self) -> None:
+        if not self.kayitlar:
+            return
+        self._ana_sayfa_gorunumu = False
+        self._bos_durum_guncelle()
 
     def _bos_durum_guncelle(self) -> None:
-        if not hasattr(self, "bos_durum_cerceve") or not self.bos_durum_cerceve.winfo_exists():
+        if not hasattr(self, "ana_sayfa_cerceve") or not self.ana_sayfa_cerceve.winfo_exists():
             return
-        if self.kayitlar:
-            self.bos_durum_cerceve.place_forget()
+        if not self.kayitlar or self._ana_sayfa_gorunumu:
+            if not self.kayitlar:
+                self._ana_sayfa_gorunumu = False
+            if hasattr(self, "ozet_serit"):
+                self.ozet_serit.grid_remove()
+            if hasattr(self, "tablo_kart"):
+                self.tablo_kart.grid_remove()
+            self.ana_sayfa_cerceve.grid(row=1, column=0, rowspan=2, sticky="nsew", pady=(10, 0))
+            if hasattr(self, "btn_listeye_don"):
+                if self.kayitlar:
+                    self.btn_listeye_don.pack(side="right", pady=4)
+                else:
+                    self.btn_listeye_don.pack_forget()
         else:
-            self.bos_durum_cerceve.place(relx=0.5, rely=0.55, anchor="center")
+            self.ana_sayfa_cerceve.grid_remove()
+            if hasattr(self, "ozet_serit"):
+                self.ozet_serit.grid(row=1, column=0, sticky="ew", pady=(10, 10))
+            if hasattr(self, "tablo_kart"):
+                self.tablo_kart.grid(row=2, column=0, sticky="nsew")
 
     def _log_cekmece_ac_kapa(self) -> None:
         self._log_acik = not self._log_acik
@@ -1925,6 +2228,34 @@ class Uygulama(ctk.CTk):
         if hasattr(self, "lbl_baglanti_nokta"):
             self.lbl_baglanti_nokta.configure(text_color=nokta)
         self.lbl_baglanti.configure(text_color=yazi)
+        if hasattr(self, "btn_baglan") and self.btn_baglan.winfo_exists():
+            if not bagli_degil and not bekleniyor:
+                self.btn_baglan.configure(
+                    text="✓ TOKBYS Bağlı",
+                    fg_color=RENK["ok_rozet"],
+                    hover_color=("#A7F3D0", "#166534"),
+                    text_color=RENK["ok_yazi"],
+                    border_width=1,
+                    border_color=("#10B981", "#34D399"),
+                )
+            elif bekleniyor:
+                self.btn_baglan.configure(
+                    text="Tarayıcıya Bağlan",
+                    fg_color=RENK["uyari_rozet"],
+                    hover_color=("#FED7AA", "#9A3412"),
+                    text_color=RENK["uyari_yazi"],
+                    border_width=1,
+                    border_color=("#F59E0B", "#D97706"),
+                )
+            else:
+                self.btn_baglan.configure(
+                    text="Tarayıcıya Bağlan",
+                    fg_color=RENK["ikincil"],
+                    hover_color=RENK["ikincil_koyu"],
+                    text_color=RENK["yazi"],
+                    border_width=1,
+                    border_color=("#DCE2EC", "#323948"),
+                )
 
     def _nabiz_baslat(self) -> None:
         self._anim_iptal("nabiz")
@@ -1958,11 +2289,14 @@ class Uygulama(ctk.CTk):
         toplam_gun = len(getattr(self, "gun_havuzu", {}))
         bekleyen = sum(1 for v in getattr(self, "gun_havuzu", {}).values() if not v.get("islendi", False))
         if toplam_gun == 0:
-            self.btn_havuz.configure(text="Gün Havuzu")
+            metin_h = "Kayıtlı Günler"
         elif bekleyen > 0:
-            self.btn_havuz.configure(text=f"Gün Havuzu ({bekleyen})")
+            metin_h = f"Kayıtlı Günler ({bekleyen})"
         else:
-            self.btn_havuz.configure(text=f"Gün Havuzu ({toplam_gun} ✓)")
+            metin_h = f"Kayıtlı Günler ({toplam_gun} ✓)"
+        self.btn_havuz.configure(text=metin_h)
+        if hasattr(self, "kart_havuz_baslik_var"):
+            self.kart_havuz_baslik_var.set(metin_h)
 
     def _birlesik_serit_guncelle(self) -> None:
         if not hasattr(self, "birlesik_serit") or not self.birlesik_serit.winfo_exists():
@@ -1991,21 +2325,123 @@ class Uygulama(ctk.CTk):
         )
         self.birlesik_serit.grid()
 
+    def _elle_mod_degistir(self) -> None:
+        """Elle girilen listede Tahsilat (TH) ↔ Komisyon (KOM) modunu hızlıca değiştirir."""
+        if self.mesgul or not self.kayitlar or self.mod not in ("TH", "KOM"):
+            return
+        if self.mod == "TH" and not (self.dosya_yazi.get() or "").startswith("TH | elle"):
+            return
+        yeni_mod = "TH" if self.mod == "KOM" else "KOM"
+        self.mod = yeni_mod
+        for k in self.kayitlar:
+            if k.txn not in ("TAKIP", "TKTH"):
+                k.txn = "KPGK" if yeni_mod == "TH" else "KOM"
+        if yeni_mod == "TH":
+            top_th = sum((k.tutar for k in self.kayitlar if not k.atlandi), Decimal("0.00"))
+            self.rapor_sonucu = rapor.RaporSonucu(
+                kayitlar=list(self.kayitlar), sagl_tamam=True,
+                sube_toplami_tahsilat=top_th, hesaplanan_tahsilat=top_th,
+            )
+            self.dosya_yazi.set(f"TH | elle tahsilat listesi ({len(self.kayitlar)} kayıt)")
+        else:
+            self.rapor_sonucu = None
+            self.dosya_yazi.set(f"KOM | komisyon listesi ({len(self.kayitlar)} kayıt)")
+        self._tabloyu_doldur(kaydet=True)
+
+    def _aktif_islem_baslat(self) -> None:
+        """Tek dinamik Başlat butonu: yüklü listenin türüne göre ilgili fiş akışını çalıştırır."""
+        if self.mesgul:
+            return
+        if not self.kayitlar:
+            if getattr(self, "_maas_hazir_mi", False):
+                self._maas_bordrosu_penceresi()
+            return
+        if self.mod == "TH":
+            self._th_baslat()
+        elif self.mod == "KOM":
+            self._kom_baslat()
+        elif self.mod == "BIRLESIK":
+            takip_var = any(not k.atlandi and k.txn in ("TAKIP", "TKTH") for k in self.kayitlar)
+            if takip_var:
+                self._takip_baslat()
+            else:
+                self._kom_baslat()
+
     def _butonlari_guncelle(self) -> None:
         durum = "disabled" if self.mesgul else "normal"
-        self.btn_tarayici_ac.configure(state=durum)
-        self.btn_baglan.configure(state=durum)
+        if hasattr(self, "btn_tarayici_ac"):
+            self.btn_tarayici_ac.configure(state=durum)
+        if hasattr(self, "btn_baglan"):
+            self.btn_baglan.configure(state=durum)
         if hasattr(self, "btn_havuz"):
             self.btn_havuz.configure(state=durum)
         if hasattr(self, "btn_maas"):
             self.btn_maas.configure(state=durum)
         self.btn_eslestir.configure(state=durum if self.kayitlar else "disabled")
-        self.btn_th.configure(state=durum if (self.kayitlar and self.mod == "TH") else "disabled")
-        kom_var = any(not k.atlandi and k.txn == "KOM" for k in self.kayitlar)
-        self.btn_kom.configure(
-            state=durum if (self.kayitlar and (self.mod == "KOM" or (self.mod == "BIRLESIK" and kom_var))) else "disabled"
-        )
+
+        if hasattr(self, "btn_baslat") and self.btn_baslat.winfo_exists():
+            if not self.kayitlar and getattr(self, "_maas_hazir_mi", False):
+                self.btn_baslat.configure(
+                    state=durum, text="▶ Maaş Fişini Başlat",
+                    fg_color=RENK["baslat"], hover_color=RENK["baslat_koyu"],
+                    text_color=RENK["buton_yazi"], border_width=0,
+                )
+            elif not self.kayitlar:
+                self.btn_baslat.configure(
+                    state="disabled", text="Önce Veri Yükleyin",
+                    fg_color=("#E2E8F0", "#262C38"), hover_color=("#E2E8F0", "#262C38"),
+                    text_color=("#94A3B8", "#64748B"), border_width=1,
+                    border_color=("#CBD5E1", "#334155"),
+                )
+            else:
+                if self.mod == "TH":
+                    yazi_b = "▶ Tahsilat (TH) Başlat"
+                elif self.mod == "KOM":
+                    yazi_b = "▶ Komisyon (KOM) Başlat"
+                elif self.mod == "BIRLESIK":
+                    takip_var = any(not k.atlandi and k.txn in ("TAKIP", "TKTH") for k in self.kayitlar)
+                    yazi_b = "▶ Takip / Tahsilat Başlat" if takip_var else "▶ Komisyon (KOM) Başlat"
+                else:
+                    yazi_b = "▶ Fişi Başlat"
+                self.btn_baslat.configure(
+                    state=durum, text=yazi_b,
+                    fg_color=RENK["baslat"], hover_color=RENK["baslat_koyu"],
+                    text_color=RENK["buton_yazi"], border_width=0,
+                )
+
+        if hasattr(self, "btn_durdur") and self.btn_durdur.winfo_exists():
+            if self.mesgul:
+                self.btn_durdur.configure(
+                    state="normal",
+                    fg_color=RENK["tehlike"], hover_color=RENK["tehlike_koyu"],
+                    text_color=RENK["buton_yazi"], border_width=0,
+                )
+            else:
+                self.btn_durdur.configure(
+                    state="disabled",
+                    fg_color=("#F1F5F9", "#1E232E"), hover_color=("#F1F5F9", "#1E232E"),
+                    text_color=("#94A3B8", "#64748B"), border_width=1,
+                    border_color=("#E2E8F0", "#2D3342"),
+                )
+
+        if hasattr(self, "btn_mod_gecis") and self.btn_mod_gecis.winfo_exists():
+            elle_mi = bool(self.kayitlar) and (
+                self.mod == "KOM" or (self.mod == "TH" and (self.dosya_yazi.get() or "").startswith("TH | elle"))
+            )
+            if elle_mi:
+                self.btn_mod_gecis.configure(
+                    text=f"Mod: {self.mod} ⇄ {'TH' if self.mod == 'KOM' else 'KOM'}",
+                    state=durum,
+                )
+                self.btn_mod_gecis.pack(side="left", padx=(6, 0))
+            else:
+                self.btn_mod_gecis.pack_forget()
+
         liste = "normal" if self.kayitlar else "disabled"
+        if hasattr(self, "ent_ara"):
+            self.ent_ara.configure(state=liste)
+        if hasattr(self, "btn_bul"):
+            self.btn_bul.configure(state=liste)
         self.btn_sec_tumu.configure(state=liste)
         self.btn_sec_sil.configure(state=liste if not self.mesgul else "disabled")
         self.btn_liste_temizle.configure(state="normal" if (self.kayitlar and not self.mesgul) else "disabled")
@@ -2080,6 +2516,7 @@ class Uygulama(ctk.CTk):
             self.th_durum = oturum["th_durum"]
             self._kagit_toplam_son = oturum.get("kagit_toplam") or ""
             self.dosya_yazi.set(oturum.get("etiket") or f"{self.mod} | son oturum")
+            self._ana_sayfa_gorunumu = False
             self._tabloyu_doldur(kaydet=False)
             isl = [k for k in self.kayitlar if not k.atlandi]
             toplam = sum((k.tutar for k in isl), Decimal("0.00"))
@@ -2482,6 +2919,7 @@ class Uygulama(ctk.CTk):
             "bul": Decimal("0"),
         }
         self._sorunlular_ustte = False
+        self._ana_sayfa_gorunumu = False
         self.kayitlar, self.mod, self.rapor_sonucu = kayitlar, mod, sonuc
         self.ortaklar.clear()
         self.th_durum.clear()
@@ -2632,11 +3070,14 @@ class Uygulama(ctk.CTk):
 
     def _ayarlar_penceresi(self) -> None:
         """Ayarlar: kooperatife özel hesap kodları (ayarlar.json)."""
+        if self._pencere_one_getir_varsa("ayarlar"):
+            return
         if self.mesgul:
             OzelMesajKutusu.uyari(self, "İşlem Devam Ediyor", "Önce çalışan işlemi durdurun.")
             return
         a = Ayarlar.yukle()
         pen = ctk.CTkToplevel(self, fg_color=RENK["zemin"])
+        self._acik_pencereler["ayarlar"] = pen
         pen.title("Ayarlar - Hesap Kodları")
         pen.resizable(True, True)
         pen.minsize(500, 480)
@@ -2933,8 +3374,8 @@ class Uygulama(ctk.CTk):
         return [
             {
                 "btn": getattr(self, "btn_txt", None),
-                "baslik": "1 / 5  •  Liste Yükle",
-                "metin": "Soldaki 'Halkbank .txt Yükle' ile raporu seçin veya 'Elle Liste Gir' ile liste yazın.\nDenemek için aşağıdaki butona basabilirsiniz.",
+                "baslik": "1 / 5  •  1. Veri Yükle",
+                "metin": "Ortadaki 4 işlem kartından veya sol menüden Tahsilat (Halkbank .txt), KOM • Takip / Elle Gir, Maaş Bordrosu (PDF) ya da Kayıtlı Günler'i seçin.\nDenemek için aşağıdaki butona basabilirsiniz.",
                 "ornek": True,
             },
             {
@@ -2946,19 +3387,19 @@ class Uygulama(ctk.CTk):
             {
                 "btn": getattr(self, "btn_baglan", None),
                 "baslik": "3 / 5  •  Tarayıcıya Bağlan",
-                "metin": "Fiş İşlemleri ekranı açılınca 'Tarayıcıya Bağlan'a basın.\nÜstte yeşil '● Fiş ekranı hazır' yazdığında hazırsınız.",
+                "metin": "Fiş İşlemleri ekranı açılınca 'Tarayıcıya Bağlan'a basın.\nButon yeşil '✓ TOKBYS Bağlı' olduğunda hazırsınız.",
                 "ornek": False,
             },
             {
                 "btn": getattr(self, "btn_eslestir", None),
-                "baslik": "4 / 5  •  Ortakları Eşleştir",
+                "baslik": "4 / 5  •  3. Ortakları Eşleştir",
                 "metin": "Ortak kodlarını bulmak için basın. Turuncu/kırmızı çıkanlar en üste gelir; satıra çift tıklayıp doğru ortağı seçin.",
                 "ornek": False,
             },
             {
-                "btn": getattr(self, "btn_th", None),
+                "btn": getattr(self, "btn_baslat", None) or getattr(self, "btn_th", None),
                 "baslik": "5 / 5  •  Fişi Başlat",
-                "metin": "Yeşil başlat butonuna basın. 'Sonunda Otomatik Kaydet' kapalıyken bot fişi doldurur ama kaydetmez; son kontrol sizdedir.",
+                "metin": "Tek dinamik başlat butonu yüklü listeye göre otomatik güncellenir. 'Sonunda Otomatik Kaydet' kapalıyken son kontrol sizdedir.",
                 "ornek": False,
             },
         ]
@@ -3045,7 +3486,10 @@ class Uygulama(ctk.CTk):
 
     def _yardim_oneri_penceresi(self) -> None:
         """Yardım / Öneri iletişim penceresi: destek e-posta adresini gösterir ve tek tıkla kopyalar."""
+        if self._pencere_one_getir_varsa("yardim"):
+            return
         pen = ctk.CTkToplevel(self, fg_color=RENK["zemin"])
+        self._acik_pencereler["yardim"] = pen
         pen.title("Yardım / Öneri")
         pen.geometry("520x285")
         pen.resizable(False, False)
@@ -3150,10 +3594,13 @@ class Uygulama(ctk.CTk):
 
     def _gun_havuzu_penceresi(self) -> None:
         """Toplu Halkbank .txt raporlarını havuzda biriktirip istendiğinde gün seçerek ekrana getirir."""
+        if self._pencere_one_getir_varsa("havuz"):
+            return
         if self.mesgul:
             OzelMesajKutusu.uyari(self, "İşlem Devam Ediyor", "Önce çalışan işlemi durdurun.")
             return
         pen = ctk.CTkToplevel(self, fg_color=RENK["zemin"])
+        self._acik_pencereler["havuz"] = pen
         pen.title("Gün Havuzu — Toplu .txt Yükle & Gün Seç")
         pen.geometry("800x540")
         pen.minsize(660, 440)
@@ -3404,19 +3851,25 @@ class Uygulama(ctk.CTk):
         return _uygulama_dizini()
 
     def _halkbank_yukle(self) -> None:
-        yol = filedialog.askopenfilename(
-            title="Halkbank PKOPI021 raporu",
-            initialdir=str(self._rapor_baslangic_klasoru()),
-            filetypes=[("Metin raporu", "*.txt"), ("Tüm dosyalar", "*.*")],
-        )
-        if not yol:
+        if getattr(self, "_dosya_seciliyor", False):
             return
-        klasor = str(Path(yol).resolve().parent)
+        self._dosya_seciliyor = True
         try:
-            self.ayar = son_rapor_klasoru_kaydet(klasor)
-        except Exception:
-            self.ayar.son_rapor_klasoru = klasor
-        self._halkbank_dosya_yukle(yol)
+            yol = filedialog.askopenfilename(
+                title="Halkbank PKOPI021 raporu",
+                initialdir=str(self._rapor_baslangic_klasoru()),
+                filetypes=[("Metin raporu", "*.txt"), ("Tüm dosyalar", "*.*")],
+            )
+            if not yol:
+                return
+            klasor = str(Path(yol).resolve().parent)
+            try:
+                self.ayar = son_rapor_klasoru_kaydet(klasor)
+            except Exception:
+                self.ayar.son_rapor_klasoru = klasor
+            self._halkbank_dosya_yukle(yol)
+        finally:
+            self._dosya_seciliyor = False
 
     def _gun_secici_penceresi(self, sonuc: RaporSonucu, gunler: list[str]) -> list[str] | None:
         """Birden fazla güne ait tek Halkbank .txt dosyasından yüklenecek günleri seçtirir."""
@@ -3654,7 +4107,10 @@ class Uygulama(ctk.CTk):
 
     # ---------------------------------------- Elle Liste Penceresi (TH / KOM / Takip)
     def _manuel_liste(self) -> None:
+        if self._pencere_one_getir_varsa("manuel"):
+            return
         pen = ctk.CTkToplevel(self, fg_color=RENK["zemin"])
+        self._acik_pencereler["manuel"] = pen
         pen.title("Elle Liste Gir (TH / KOM / Takip) - Hızlı Giriş & Toplu Yapıştır")
         ekran_yuk = pen.winfo_screenheight() or 768
         hedef_yuk = min(680, max(580, ekran_yuk - 80))
@@ -5337,9 +5793,11 @@ class Uygulama(ctk.CTk):
                 return
             bordro = durum_veri["bordro"]
             if bordro is None:
+                self._maas_hazir_mi = False
                 btn_bas.configure(state="disabled")
                 kilit_var.set("Önce bir Maaş Bordrosu PDF dosyası seçin.")
                 lbl_kilit.configure(text_color=RENK["soluk"])
+                self._butonlari_guncelle()
                 return
             if self.mesgul:
                 btn_bas.configure(state="disabled")
@@ -5347,18 +5805,24 @@ class Uygulama(ctk.CTk):
                 lbl_kilit.configure(text_color=RENK["vurgu_yazi"])
                 return
             if not bordro.dengeli:
+                self._maas_hazir_mi = False
                 btn_bas.configure(state="disabled")
                 kilit_var.set(f"KİLİTLİ: Borç ≠ Alacak (Fark: {tl(bordro.fark)} TL)")
                 lbl_kilit.configure(text_color=RENK["hata_yazi"])
+                self._butonlari_guncelle()
                 return
             if bordro.eslesmeyenler:
+                self._maas_hazir_mi = False
                 btn_bas.configure(state="disabled")
                 kilit_var.set(f"KİLİTLİ: {len(bordro.eslesmeyenler)} eşleşmeyen kişi var (Personel Listesi'nden ekleyin).")
                 lbl_kilit.configure(text_color=RENK["uyari_yazi"])
+                self._butonlari_guncelle()
                 return
+            self._maas_hazir_mi = True
             btn_bas.configure(state="normal")
             kilit_var.set(f"Hazır: {len(bordro.satirlar)} satır • Hazine hariç {tl(bordro.hazine_haric_toplam)} TL")
             lbl_kilit.configure(text_color=RENK["ok_yazi"])
+            self._butonlari_guncelle()
 
         def _bordro_goster(sonuc: maas_parser.MaasBordroSonucu) -> None:
             if not pen.winfo_exists():
@@ -5439,7 +5903,9 @@ class Uygulama(ctk.CTk):
         def _kapat_maas() -> None:
             self._maas_durum_cb = None
             self._maas_sonuc_cb = None
+            self._maas_hazir_mi = False
             self._maas_pen = None
+            self._butonlari_guncelle()
             pen.destroy()
 
         pen.protocol("WM_DELETE_WINDOW", _kapat_maas)
