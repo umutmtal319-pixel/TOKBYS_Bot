@@ -662,13 +662,98 @@ class TestKomisyonKalkanlari(unittest.TestCase):
                     self.assertIsNot(u.btn_tarayici_ac, u.btn_baglan)
                     self.assertIsNot(u.btn_baglan, u.btn_eslestir)
                     self.assertEqual(u.btn_tarayici_ac.cget("state"), "normal")
+                    self.assertEqual(u.btn_tarayici_ac.cget("text"), "Tarayıcıyı Aç")
                     self.assertEqual(u.btn_baglan.cget("state"), "normal")
+                    self.assertEqual(u.btn_baglan.cget("text"), "Tarayıcıya Bağlan")
+                    self.assertIn("Tahsilat", u.btn_txt.cget("text"))
+                    self.assertTrue(u.btn_havuz.cget("text").startswith("Kayıtlı Günler"))
+                    self.assertEqual(u.btn_manuel.cget("text"), "KOM • Takip / Elle Gir")
                     self.assertEqual(u.btn_eslestir.cget("state"), "disabled")
+                    # Tek dinamik başlat butonu boşken pasif ve "Önce Veri Yükleyin"
+                    self.assertEqual(u.btn_baslat.cget("state"), "disabled")
+                    self.assertEqual(u.btn_baslat.cget("text"), "Önce Veri Yükleyin")
+                    # Acil Durdur boştayken pasif
+                    self.assertEqual(u.btn_durdur.cget("state"), "disabled")
+                    # Boş ekranda tablo araç çubuğu butonları pasif
+                    self.assertEqual(u.btn_bul.cget("state"), "disabled")
+                    self.assertEqual(u.btn_sec_tumu.cget("state"), "disabled")
+                    self.assertEqual(u.btn_sec_sil.cget("state"), "disabled")
+                    self.assertEqual(u.btn_liste_temizle.cget("state"), "disabled")
+                    # Müşteri No sütunu kırpılmayacak genişlikte
+                    self.assertGreaterEqual(int(u.tablo.column("must", "width")), 100)
+                    # Liste boşken 4 kartlı açılış ekranı açık, boş tablo/özet şeridi TAMAMEN GİZLİ
+                    self.assertEqual(u.ana_sayfa_cerceve.winfo_manager(), "grid")
+                    self.assertEqual(u.ozet_serit.winfo_manager(), "")
+                    self.assertEqual(u.tablo_kart.winfo_manager(), "")
+                    self.assertTrue(hasattr(u, "kart_txt"))
+                    self.assertTrue(hasattr(u, "kart_manuel"))
+                    self.assertTrue(hasattr(u, "kart_maas"))
+                    self.assertTrue(hasattr(u, "kart_havuz"))
+                    self.assertEqual(u.kart_havuz_baslik_var.get(), u.btn_havuz.cget("text"))
+
+                    # Bağlanınca buton yeşile dönüp "✓ TOKBYS Bağlı" yazmalı
+                    u.baglanti_yazi.set("Fiş ekranı hazır")
+                    u.update()
+                    self.assertEqual(u.btn_baglan.cget("text"), "✓ TOKBYS Bağlı")
 
                     u._yeni_liste([Kayit(1, "06.10.2026", "1111", "Müşteri 1", "", Decimal("100.00"), txn="KPGK")], "TH", "Test")
+                    u.update()
+                    # Liste yüklenince 4 kartlı ekran gizlenip çalışma ekranı görünür
+                    self.assertEqual(u.ana_sayfa_cerceve.winfo_manager(), "")
+                    self.assertEqual(u.ozet_serit.winfo_manager(), "grid")
+                    self.assertEqual(u.tablo_kart.winfo_manager(), "grid")
+                    # ← Ana Sayfa ile 4 kartlı ekrana dönülür, Listeye Dön → ile listeye dönülür
+                    u.btn_ana_sayfa.invoke()
+                    u.update()
+                    self.assertEqual(u.ana_sayfa_cerceve.winfo_manager(), "grid")
+                    self.assertEqual(u.btn_listeye_don.winfo_manager(), "pack")
+                    u.btn_listeye_don.invoke()
+                    u.update()
+                    self.assertEqual(u.tablo_kart.winfo_manager(), "grid")
+
                     self.assertEqual(u.btn_tarayici_ac.cget("state"), "normal")
                     self.assertEqual(u.btn_baglan.cget("state"), "normal")
                     self.assertEqual(u.btn_eslestir.cget("state"), "normal")
+                    self.assertEqual(u.btn_baslat.cget("state"), "normal")
+                    self.assertEqual(u.btn_baslat.cget("text"), "▶ Tahsilat (TH) Başlat")
+                    self.assertEqual(u.btn_bul.cget("state"), "normal")
+                    self.assertEqual(u.btn_sec_tumu.cget("state"), "normal")
+                    self.assertEqual(u.btn_sec_sil.cget("state"), "normal")
+                    self.assertEqual(u.btn_liste_temizle.cget("state"), "normal")
+
+                    # KOM listesi yüklendiğinde metin otomatik değişmeli
+                    u._yeni_liste([Kayit(1, "06.10.2026", "", "Ahmet", "", Decimal("50.00"), txn="KOM", ortak_kodu="0001")], "KOM", "KOM | komisyon listesi (1 kayıt)")
+                    self.assertEqual(u.btn_baslat.cget("text"), "▶ Komisyon (KOM) Başlat")
+
+                    # Çalışırken Acil Durdur aktif olmalı
+                    u.mesgul = True
+                    u._butonlari_guncelle()
+                    self.assertEqual(u.btn_durdur.cget("state"), "normal")
+                    u.mesgul = False
+                    u._butonlari_guncelle()
+                    self.assertEqual(u.btn_durdur.cget("state"), "disabled")
+
+                    # Çift pencere açılma regresyon testi:
+                    # 1) Kartın iç _canvas widget'ına tek tıklama yalnızca 1 kez çağrı yapmalı
+                    u._ana_sayfaya_don()
+                    u.update()
+                    with patch.object(u, "_manuel_liste") as manuel_mock:
+                        hedef_canvas = u.kart_manuel._canvas
+                        hedef_canvas.event_generate("<Button-1>")
+                        u.update()
+                    self.assertLessEqual(manuel_mock.call_count, 1)
+
+                    # 2) _manuel_liste() art arda 2 kez çağrılınca yalnızca 1 pencere açılmalı
+                    u._manuel_liste()
+                    u._manuel_liste()
+                    u.update()
+                    acik_man = [
+                        c for c in u.winfo_children()
+                        if isinstance(c, app.ctk.CTkToplevel) and "Elle Liste Gir" in c.title()
+                    ]
+                    self.assertEqual(len(acik_man), 1)
+                    for p in acik_man:
+                        p.destroy()
                 finally:
                     u._kapaniyor = True
                     u._anim_iptal()
