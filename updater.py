@@ -26,7 +26,7 @@ except ImportError:  # pragma: no cover
 
 from ayarlar import _uygulama_dizini
 
-MEVCUT_SURUM = "1.3.7"
+MEVCUT_SURUM = "1.3.8"
 SURUM_URL = "https://raw.githubusercontent.com/umutmtal319-pixel/TOKBYS_Bot/refs/heads/main/version.json"
 GITHUB_RELEASES_API = "https://api.github.com/repos/umutmtal319-pixel/TOKBYS_Bot/releases/latest"
 KONTROL_ZAMAN_ASIMI = 5
