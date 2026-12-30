@@ -1103,7 +1103,7 @@ class TestUpdater(unittest.TestCase):
             sahte.btn_tarayici_ac = app._dugme(root, "Tarayıcıyı Aç", lambda: None, "ikincil")
             sahte.btn_baglan = app._dugme(root, "Tarayıcıya Bağlan", lambda: None, "ikincil")
             sahte.btn_eslestir = app._dugme(root, "Ortakları Eşleştir", lambda: None, "ikincil")
-            sahte.btn_th = app._dugme(root, "Tahsilat (TH) Başlat", lambda: None, "baslat")
+            sahte.btn_baslat = app._dugme(root, "Önce Veri Yükleyin", lambda: None, "ikincil")
             sahte._tabloyu_doldur = lambda kaydet=True: None
             sahte._tablo_sirala_uygula = lambda basa_kaydir=False: None
             sahte._sorunlu_serit_guncelle = lambda: None
@@ -1126,9 +1126,9 @@ class TestUpdater(unittest.TestCase):
                 self.assertTrue(sahte._tur_ornek_yuklendi)
                 self.assertEqual(len(sahte.kayitlar), 3)
 
-                # Adım ilerletme vurgulu butonu güncellemeli
+                # Adım ilerletme vurgulu butonu güncellemeli (5 adım: 0..4)
                 sahte._tur_adim_goster(4)
-                self.assertIs(sahte._tur_vurgulu_btn, sahte.btn_th)
+                self.assertIs(sahte._tur_vurgulu_btn, sahte.btn_baslat)
 
                 # Kapatınca örnek veriyi temizlemeli ve ilk açılışı kaydetmeli
                 sahte._tur_kapat(kaydet_onay=True)
